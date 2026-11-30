@@ -17,7 +17,7 @@
 
 (() => {
   "use strict";
-  const SCRIPT_VERSION = "0.2.28";
+  const SCRIPT_VERSION = "0.2.29";
 
   // 同一页面只保留一个实例：旧版本 txt 若也装进油猴，检测到更高版本已接管则自动停下
   let __s1wShouldRun = true;
