@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Stage1st 企业微信主题
 // @namespace    https://stage1st.com/
-// @version      0.2.29
+// @version      0.2.30
 // @description  将 Stage1st (S1) 论坛切换为企业微信风格，支持桌面多栏、手机单栏、浅色/深色/跟随系统、原站互动和自定义板块。
 // @homepageURL  https://github.com/ipfans/better-s1-scripts/tree/main/scripts/wecom-style
 // @match        *://stage1st.com/*
@@ -17,7 +17,7 @@
 
 (() => {
   "use strict";
-  const SCRIPT_VERSION = "0.2.29";
+  const SCRIPT_VERSION = "0.2.30";
 
   // 同一页面只保留一个实例：旧版本 txt 若也装进油猴，检测到更高版本已接管则自动停下
   let __s1wShouldRun = true;
@@ -47,6 +47,8 @@
   const ROOT_ID = "s1-wecom-root";
   const ROOT_CLASS = "s1-wecom-theme";
   const LOCK_CLASS = "s1-wecom-locked";
+  const WAF_VERIFY_PARAM = "s1w_waf_verify";
+  const WAF_SCRIPT_MARKER = /\b(?:initAliyunCaptcha|acw_sc__v[23])\b/i;
 
   const RAIL_WIDTH = 56;
   const DRAWER_WIDTH = 236;
@@ -2431,6 +2433,15 @@
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
+  function isForumVerificationHtml(text) {
+    if (!/^\s*<(?:!doctype\s*html|html|head|meta|title|script)\b/i.test(text)) return false;
+    if (/<[\w-]+\b[^>]*\sid\s*=\s*["']?waf_nc_(?:h5_)?block(?=["'\s>])/i.test(text)) return true;
+    for (const [, script] of text.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script\s*>/gi)) {
+      if (WAF_SCRIPT_MARKER.test(script)) return true;
+    }
+    return false;
+  }
+
   function createStage1stApi({
     fetchImpl = typeof fetch === "function" ? fetch.bind(globalThis) : null,
     baseUrl = typeof location !== "undefined" && /^https?:$/i.test(location.protocol) ? location.origin : "https://stage1st.com",
@@ -2438,12 +2449,14 @@
     maxConcurrency = 2,
     maxRetries = 2,
     retryBaseDelayMs = 600,
-    storage = typeof localStorage !== "undefined" ? localStorage : null
+    storage = typeof localStorage !== "undefined" ? localStorage : null,
+    onVerificationRequired
   } = {}) {
     const ttlCache = new Map();
     const inFlight = new Map();
     let activeCount = 0;
     let lastRequestAt = 0;
+    let verificationError = null;
     const waitQueue = [];
 
     function resolveUrl(relPath) {
@@ -2475,13 +2488,26 @@
       const url = resolveUrl(relPath);
       let attempt = 0;
       while (true) {
+        if (verificationError) throw verificationError;
         await acquireSlot();
         let res;
         try {
+          if (verificationError) throw verificationError;
           res = await fetchImpl(url, {
             credentials: "include",
             ...options
           });
+          const contentType = res.headers.get("content-type") || "";
+          if (!res.ok || /(?:html|text\/plain)/i.test(contentType) || !contentType) {
+            const text = await res.clone().text().catch(() => "");
+            if (isForumVerificationHtml(text)) {
+              if (!verificationError) {
+                verificationError = new Error("请完成论坛安全验证后刷新");
+                onVerificationRequired?.();
+              }
+              throw verificationError;
+            }
+          }
         } finally {
           releaseSlot();
         }
@@ -5573,6 +5599,19 @@
         flex-direction: column;
         overflow: hidden;
       }
+      .s1w-verification-dialog {
+        margin: auto;
+        padding: 0;
+        width: min(460px, calc(100% - 32px));
+        pointer-events: auto;
+      }
+      .s1w-verification-dialog:not([open]) { display: none; }
+      .s1w-verification-dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
+      .s1w-verification-dialog .s1w-btn-primary {
+        display: inline-flex;
+        align-items: center;
+        text-decoration: none;
+      }
       .s1w-modal-head {
         padding: 12px 16px;
         border-bottom: 1px solid var(--wc-border);
@@ -7127,8 +7166,9 @@
   function startStage1stWeComApp() {
     if (typeof window === "undefined" || typeof document === "undefined") return;
     if (window.self !== window.top) return;
+    if (new URLSearchParams(location.search).get(WAF_VERIFY_PARAM) === "1") return;
 
-    const api = createStage1stApi();
+    const api = createStage1stApi({ onVerificationRequired: showVerificationPrompt });
     const isLiveHost = /(?:^|\.)(?:stage1st|saraba1st)\.com$/i.test(location.hostname);
     const initialHref = location.href;
     const initialRoute = parseStage1stRoute(location.pathname, location.search);
@@ -8784,6 +8824,27 @@
     function closeModal() {
       const host = rootEl?.querySelector(".s1w-modal-host");
       if (host) host.innerHTML = "";
+    }
+
+    function showVerificationPrompt() {
+      const verifyUrl = new URL(`${BASE_PATH}forum.php`, location.href);
+      verifyUrl.searchParams.set(WAF_VERIFY_PARAM, "1");
+      const dialog = document.createElement("dialog");
+      dialog.className = "s1w-modal s1w-verification-dialog";
+      dialog.setAttribute("data-s1w-verification", "");
+      dialog.setAttribute("aria-labelledby", "s1w-verification-title");
+      dialog.innerHTML = `
+        <div class="s1w-modal-head" id="s1w-verification-title">论坛安全验证</div>
+        <div class="s1w-modal-body">请在新标签页手动完成 S1 滑块验证，然后回到这里刷新。</div>
+        <div class="s1w-modal-foot">
+          <button type="button" class="s1w-btn-secondary">验证后刷新</button>
+          <a class="s1w-btn-primary" href="${escapeHtml(verifyUrl.href)}" target="_blank" rel="noopener noreferrer" autofocus>打开 S1 验证</a>
+        </div>
+      `;
+      dialog.addEventListener("cancel", (event) => event.preventDefault());
+      dialog.querySelector("button").addEventListener("click", () => location.reload());
+      rootEl.appendChild(dialog);
+      dialog.showModal();
     }
 
     function openModal(title, bodyHtml, footHtml = "") {
@@ -11343,9 +11404,10 @@
     }
 
     async function mount() {
+      if (!document.body || document.querySelector("#waf_nc_block, #waf_nc_h5_block") ||
+          Array.from(document.scripts).some((script) => WAF_SCRIPT_MARKER.test(script.textContent))) return;
       injectStyle();
       applyThemeAndLock();
-      if (!document.body) return;
 
       const boot = bootstrapFromDocument(document, window);
       if (boot?.user) {
@@ -11409,8 +11471,6 @@
       }
     }
 
-    injectStyle();
-    applyThemeAndLock();
     if (document.readyState === "loading") {
       document.addEventListener("DOMContentLoaded", mount, { once: true });
     } else {
