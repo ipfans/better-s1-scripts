@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Stage1st 企业微信主题
 // @namespace    https://stage1st.com/
-// @version      0.2.30
+// @version      0.2.31
 // @description  将 Stage1st (S1) 论坛切换为企业微信风格，支持桌面多栏、手机单栏、浅色/深色/跟随系统、原站互动和自定义板块。
 // @homepageURL  https://github.com/ipfans/better-s1-scripts/tree/main/scripts/wecom-style
 // @match        *://stage1st.com/*
@@ -17,7 +17,7 @@
 
 (() => {
   "use strict";
-  const SCRIPT_VERSION = "0.2.30";
+  const SCRIPT_VERSION = "0.2.31";
 
   // 同一页面只保留一个实例：旧版本 txt 若也装进油猴，检测到更高版本已接管则自动停下
   let __s1wShouldRun = true;
@@ -2433,11 +2433,16 @@
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
-  function isForumVerificationHtml(text) {
-    if (!/^\s*<(?:!doctype\s*html|html|head|meta|title|script)\b/i.test(text)) return false;
+  function isForumVerificationResponse(response, text) {
+    if (!text.trim() && [403, 405, 418, 429, 503].includes(response.status)) {
+      return response.headers.has("x-acw-trace") || response.headers.has("x-acw-requestid");
+    }
+    if (!text.trimStart().startsWith("<")) return false;
     if (/<[\w-]+\b[^>]*\sid\s*=\s*["']?waf_nc_(?:h5_)?block(?=["'\s>])/i.test(text)) return true;
-    for (const [, script] of text.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script\s*>/gi)) {
+    const isFragment = /^\s*(?:<\?xml\b|<!\[CDATA\[|<script\b)/i.test(text) || text.includes("<![CDATA[");
+    for (const [, attributes, script] of text.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
       if (WAF_SCRIPT_MARKER.test(script)) return true;
+      if ((isFragment || !response.ok) && /\bsrc\s*=\s*["']?(?:https:)?\/\/g\.alicdn\.com\/aliyuncaptcha\//i.test(attributes)) return true;
     }
     return false;
   }
@@ -2456,7 +2461,7 @@
     const inFlight = new Map();
     let activeCount = 0;
     let lastRequestAt = 0;
-    let verificationError = null;
+    let verificationPending = null;
     const waitQueue = [];
 
     function resolveUrl(relPath) {
@@ -2483,67 +2488,83 @@
       if (next) next();
     }
 
-    async function requestRaw(relPath, options = {}) {
+    function pauseForVerification(url, canResume) {
+      if (verificationPending) return;
+      if (!onVerificationRequired) throw new Error("请完成论坛安全验证");
+      const verifyUrl = new URL(canResume ? url : `${BASE_PATH}forum.php`, url);
+      // 片段仅供主题判断是否启动，原站收到的请求地址不变。
+      verifyUrl.hash = WAF_VERIFY_PARAM;
+      let resume;
+      const pending = new Promise((resolve) => { resume = resolve; });
+      verificationPending = pending;
+      onVerificationRequired(verifyUrl.href, () => {
+        if (verificationPending !== pending) return;
+        verificationPending = null;
+        resume();
+      });
+    }
+
+    async function requestRaw(relPath, { resumeAfterVerification = true, ...options } = {}) {
       if (!fetchImpl) throw new Error("fetch is unavailable");
       const url = resolveUrl(relPath);
+      const canResume = resumeAfterVerification && /^(GET|HEAD)$/i.test(options.method || "GET");
       let attempt = 0;
       while (true) {
-        if (verificationError) throw verificationError;
+        if (verificationPending) {
+          if (!canResume) throw new Error("请完成论坛安全验证后重新操作");
+          await verificationPending;
+          continue;
+        }
         await acquireSlot();
-        let res;
+        let response;
+        let text;
         try {
-          if (verificationError) throw verificationError;
-          res = await fetchImpl(url, {
+          if (verificationPending) continue;
+          response = await fetchImpl(url, {
             credentials: "include",
             ...options
           });
-          const contentType = res.headers.get("content-type") || "";
-          if (!res.ok || /(?:html|text\/plain)/i.test(contentType) || !contentType) {
-            const text = await res.clone().text().catch(() => "");
-            if (isForumVerificationHtml(text)) {
-              if (!verificationError) {
-                verificationError = new Error("请完成论坛安全验证后刷新");
-                onVerificationRequired?.();
-              }
-              throw verificationError;
-            }
+          text = await response.text();
+          if (isForumVerificationResponse(response, text)) {
+            pauseForVerification(url, canResume);
+            if (!canResume) throw new Error("请完成论坛安全验证后重新操作");
+            continue;
           }
         } finally {
           releaseSlot();
         }
-        if ((res.status === 503 || res.status === 429) && attempt < maxRetries) {
+        if (canResume && (response.status === 503 || response.status === 429) && attempt < maxRetries) {
           attempt += 1;
           await sleep(retryBaseDelayMs * Math.pow(2.5, attempt - 1));
           continue;
         }
-        if (!res.ok) {
-          const err = new Error(`HTTP ${res.status}`);
-          err.status = res.status;
+        if (!response.ok) {
+          const err = new Error(`HTTP ${response.status}`);
+          err.status = response.status;
           err.url = url;
           throw err;
         }
-        return res;
+        return { response, text };
       }
     }
 
     async function fetchJson(relPath) {
-      const res = await requestRaw(relPath, {
+      const { response, text } = await requestRaw(relPath, {
         headers: { Accept: "application/json, text/plain, */*" }
       });
-      const text = await res.text();
       try {
         return JSON.parse(text);
       } catch {
         const err = new Error("Invalid JSON response");
-        err.status = res.status;
+        err.status = response.status;
         err.bodyPreview = text.slice(0, 120);
         throw err;
       }
     }
 
     async function fetchText(relPath, options = {}) {
-      const res = await requestRaw(relPath, options);
-      return await res.text();
+      const { text } = await requestRaw(relPath, options);
+      return text;
     }
 
     async function cached(key, ttlMs, loader, { force = false } = {}) {
@@ -2803,11 +2824,11 @@
         fd.append("hash", cfg.hash);
         fd.append("Filedata", file, file.name || "attachment.bin");
 
-        const res = await requestRaw(
+        const { text } = await requestRaw(
           `misc.php?mod=swfupload&action=swfupload&operation=upload&fid=${encodeURIComponent(String(fid || ""))}`,
           { method: "POST", body: fd }
         );
-        const rawText = (await res.text()).trim();
+        const rawText = text.trim();
         let aid = "";
         let errCode = 0;
 
@@ -3042,14 +3063,15 @@
           formhash: String(formhash || ""),
           inajax: "1"
         });
-        const xml = await fetchText(`member.php?${qs.toString()}`);
+        const xml = await fetchText(`member.php?${qs.toString()}`, { resumeAfterVerification: false });
         clearCache();
         return parseDiscuzAjaxResult(xml);
       },
 
       async toggleFavorite({ tid, formhash }) {
         const xml = await fetchText(
-          `home.php?mod=spacecp&ac=favorite&type=thread&id=${encodeURIComponent(tid)}&formhash=${encodeURIComponent(formhash)}&inajax=1`
+          `home.php?mod=spacecp&ac=favorite&type=thread&id=${encodeURIComponent(tid)}&formhash=${encodeURIComponent(formhash)}&inajax=1`,
+          { resumeAfterVerification: false }
         );
         return parseDiscuzAjaxResult(xml);
       },
@@ -3133,8 +3155,8 @@
       async resolveFindPostUrl(pid, tid = "") {
         const qs = new URLSearchParams({ mod: "redirect", goto: "findpost", pid: String(pid) });
         if (tid) qs.set("ptid", String(tid));
-        const res = await requestRaw(`forum.php?${qs.toString()}`);
-        return res.url || "";
+        const { response } = await requestRaw(`forum.php?${qs.toString()}`);
+        return response.url || "";
       },
 
       getAppSid() {
@@ -3151,23 +3173,16 @@
       },
 
       async postAppApi(apiPath, params = {}) {
-        if (!fetchImpl) throw new Error("fetch is unavailable");
         const body = new URLSearchParams();
         for (const [k, v] of Object.entries(params)) {
           if (v !== undefined && v !== null) body.append(k, String(v));
         }
-        const res = await fetchImpl(`${APP_API_BASE}${apiPath}`, {
+        const { text } = await requestRaw(`${APP_API_BASE}${apiPath}`, {
           method: "POST",
           credentials: "omit",
           headers: { "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8" },
           body: body.toString()
         });
-        if (!res.ok) {
-          const err = new Error(`HTTP ${res.status}`);
-          err.status = res.status;
-          throw err;
-        }
-        const text = await res.text();
         return JSON.parse(text);
       },
 
@@ -7166,7 +7181,7 @@
   function startStage1stWeComApp() {
     if (typeof window === "undefined" || typeof document === "undefined") return;
     if (window.self !== window.top) return;
-    if (new URLSearchParams(location.search).get(WAF_VERIFY_PARAM) === "1") return;
+    if (location.hash === `#${WAF_VERIFY_PARAM}` || new URLSearchParams(location.search).get(WAF_VERIFY_PARAM) === "1") return;
 
     const api = createStage1stApi({ onVerificationRequired: showVerificationPrompt });
     const isLiveHost = /(?:^|\.)(?:stage1st|saraba1st)\.com$/i.test(location.hostname);
@@ -8826,23 +8841,24 @@
       if (host) host.innerHTML = "";
     }
 
-    function showVerificationPrompt() {
-      const verifyUrl = new URL(`${BASE_PATH}forum.php`, location.href);
-      verifyUrl.searchParams.set(WAF_VERIFY_PARAM, "1");
+    function showVerificationPrompt(verifyUrl, resume) {
       const dialog = document.createElement("dialog");
       dialog.className = "s1w-modal s1w-verification-dialog";
       dialog.setAttribute("data-s1w-verification", "");
       dialog.setAttribute("aria-labelledby", "s1w-verification-title");
       dialog.innerHTML = `
         <div class="s1w-modal-head" id="s1w-verification-title">论坛安全验证</div>
-        <div class="s1w-modal-body">请在新标签页手动完成 S1 滑块验证，然后回到这里刷新。</div>
+        <div class="s1w-modal-body">请在新标签页完成 S1 验证，然后回到这里继续加载。</div>
         <div class="s1w-modal-foot">
-          <button type="button" class="s1w-btn-secondary">验证后刷新</button>
-          <a class="s1w-btn-primary" href="${escapeHtml(verifyUrl.href)}" target="_blank" rel="noopener noreferrer" autofocus>打开 S1 验证</a>
+          <button type="button" class="s1w-btn-secondary">验证后继续</button>
+          <a class="s1w-btn-primary" href="${escapeHtml(verifyUrl)}" target="_blank" rel="noopener noreferrer" autofocus>打开 S1 验证</a>
         </div>
       `;
       dialog.addEventListener("cancel", (event) => event.preventDefault());
-      dialog.querySelector("button").addEventListener("click", () => location.reload());
+      dialog.querySelector("button").addEventListener("click", () => {
+        dialog.remove();
+        resume();
+      });
       rootEl.appendChild(dialog);
       dialog.showModal();
     }
