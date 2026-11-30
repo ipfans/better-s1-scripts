@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Stage1st 企业微信主题
 // @namespace    https://stage1st.com/
-// @version      0.2.9
-// @description  将 Stage1st (S1) 论坛界面切换为企业微信 5.x 桌面端风格，支持浅色/深色/跟随系统、伪装模式与原站互动。
+// @version      0.2.29
+// @description  将 Stage1st (S1) 论坛切换为企业微信风格，支持桌面多栏、手机单栏、浅色/深色/跟随系统、原站互动和自定义板块。
 // @homepageURL  https://github.com/ipfans/better-s1-scripts/tree/main/scripts/wecom-style
 // @match        *://stage1st.com/*
 // @match        *://*.stage1st.com/*
@@ -17,7 +17,29 @@
 
 (() => {
   "use strict";
-  const SCRIPT_VERSION = "0.2.9";
+  const SCRIPT_VERSION = "0.2.28";
+
+  // 同一页面只保留一个实例：旧版本 txt 若也装进油猴，检测到更高版本已接管则自动停下
+  let __s1wShouldRun = true;
+  (function guardSingleVersion() {
+    const KEY = "__s1w_active_version__";
+    const prev = window[KEY] || "0.0.0";
+    const cmp = (a, b) => {
+      const pa = String(a).split(".").map(Number);
+      const pb = String(b).split(".").map(Number);
+      for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+        const d = (pa[i] || 0) - (pb[i] || 0);
+        if (d) return d;
+      }
+      return 0;
+    };
+    if (cmp(SCRIPT_VERSION, prev) <= 0) {
+      __s1wShouldRun = false;
+      return;
+    }
+    window[KEY] = SCRIPT_VERSION;
+  })();
+  if (!__s1wShouldRun) return;
 
   /* === src/config.js === */
   const STYLE_ID = "s1-wecom-theme";
@@ -54,6 +76,9 @@
     savedAccounts: "s1-wecom-accounts",
     watermark: "s1-wecom-watermark",
     userTags: "s1-wecom-user-tags",
+    boardGroups: "s1-wecom-board-groups",
+    boardGroupsMigrated: "s1-wecom-board-groups-migrated",
+    quickBoards: "s1-wecom-quick-boards",
     lastRead: "s1-wecom-last-read",
     history: "s1-wecom-history",
     font: "s1-wecom-font",
@@ -154,6 +179,7 @@
     reply: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14l-4 -4l4 -4"/><path d="M5 10h11a4 4 0 1 1 0 8h-1"/></svg>`,
     goose: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>`,
     link: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 15l6 -6"/><path d="M11 6l.463 -.536a5 5 0 0 1 7.071 7.072l-.534 .464"/><path d="M13 18l-.397 .534a5.068 5.068 0 0 1 -7.127 0a4.972 4.972 0 0 1 0 -7.071l.524 -.463"/></svg>`,
+    edit: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4"/><path d="M13.5 6.5l4 4"/></svg>`,
     tag: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 7.5m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/><path d="M3 6v5.172a2 2 0 0 0 .586 1.414l7.71 7.71a2.41 2.41 0 0 0 3.408 0l5.092 -5.092a2.41 2.41 0 0 0 0 -3.408l-7.71 -7.71a2 2 0 0 0 -1.414 -.586h-5.172a3 3 0 0 0 -3 3z"/></svg>`,
     emoji: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9 10h.01M15 10h.01"/><path d="M9.5 15a3.5 3.5 0 0 0 5 0"/></svg>`,
     pic: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 15l-5 -5l-11 10"/></svg>`,
@@ -409,6 +435,115 @@
 
   function saveUserTags(map, storage = getStorage()) {
     writeStorage(STORAGE_KEYS.userTags, JSON.stringify(map || {}), storage);
+  }
+
+  /* === 自定义板块分组（多板块聚合到消息列表） ===
+     分组 fid 使用 "__group__<id>" 前缀，避免与真实板块 fid 冲突。
+     fids 里可用 "*" 表示全部板块，运行时展开为 state.boards。 */
+  const GROUP_FID_PREFIX = "__group__";
+  const BUILTIN_ALL_GROUP_ID = "all";
+
+  function makeGroupFid(id) {
+    return `${GROUP_FID_PREFIX}${String(id || "")}`;
+  }
+
+  function isGroupFid(fid) {
+    return String(fid || "").startsWith(GROUP_FID_PREFIX);
+  }
+
+  function groupIdFromFid(fid) {
+    const s = String(fid || "");
+    return isGroupFid(s) ? s.slice(GROUP_FID_PREFIX.length) : "";
+  }
+
+  const GROUP_VIEW_ENTRIES = "entries";
+  const GROUP_VIEW_AGGREGATE = "aggregate";
+
+  function defaultBoardGroups() {
+    return {
+      activeId: BUILTIN_ALL_GROUP_ID,
+      viewMode: GROUP_VIEW_ENTRIES,
+      groups: [
+        { id: BUILTIN_ALL_GROUP_ID, name: "全部板块", fids: ["*"], builtin: true },
+        { id: "main", name: "主论坛", fids: ["157", "75", "6", "4", "48", "51"], builtin: true },
+        { id: "new", name: "热门新区", fids: ["135", "151", "77", "136", "144", "83"], builtin: true }
+      ]
+    };
+  }
+
+  function normalizeBoardGroups(parsed) {
+    const src = parsed && typeof parsed === "object" ? parsed : {};
+    const groups = [];
+    const seen = new Set();
+    for (const g of Array.isArray(src.groups) ? src.groups : []) {
+      if (!g || typeof g !== "object") continue;
+      const id = String(g.id || "").trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      groups.push({
+        id,
+        name: String(g.name || "自定义板块").trim() || "自定义板块",
+        fids: Array.isArray(g.fids) ? Array.from(new Set(g.fids.map(String).filter(Boolean))) : [],
+        builtin: Boolean(g.builtin)
+      });
+    }
+    if (!groups.length) return defaultBoardGroups();
+    const activeId = String(src.activeId || "");
+    const viewMode = src.viewMode === GROUP_VIEW_AGGREGATE ? GROUP_VIEW_AGGREGATE : GROUP_VIEW_ENTRIES;
+    return { activeId: groups.some((g) => g.id === activeId) ? activeId : groups[0].id, viewMode, groups };
+  }
+
+  function readBoardGroups(storage = getStorage()) {
+    const parsed = safeJsonParse(readStorage(STORAGE_KEYS.boardGroups, "", storage), null);
+    return normalizeBoardGroups(parsed);
+  }
+
+  function saveBoardGroups(cfg, storage = getStorage()) {
+    const next = normalizeBoardGroups(cfg);
+    writeStorage(STORAGE_KEYS.boardGroups, JSON.stringify(next), storage);
+    return next;
+  }
+
+  const DEFAULT_QUICK_BOARDS = ["157", "75", "6", "4", "48", "51"];
+
+  // 兼容旧格式（纯 fid 字符串数组）与新格式（{fid, name} 对象数组）。
+  function normalizeQuickBoards(parsed) {
+    const src = Array.isArray(parsed) ? parsed : null;
+    if (!src) return DEFAULT_QUICK_BOARDS.map((fid) => ({ fid, name: "" }));
+    const out = [];
+    const seen = new Set();
+    for (const v of src) {
+      const isObj = v && typeof v === "object" && !Array.isArray(v);
+      const fid = String((isObj ? v.fid : v) == null ? "" : (isObj ? v.fid : v)).trim();
+      if (!fid || seen.has(fid) || isGroupFid(fid)) continue;
+      seen.add(fid);
+      const rawName = isObj ? String(v.name == null ? "" : v.name).trim() : "";
+      out.push({ fid, name: rawName.slice(0, 12) });
+    }
+    return out.slice(0, 20);
+  }
+
+  function readQuickBoards(storage = getStorage()) {
+    const raw = readStorage(STORAGE_KEYS.quickBoards, "", storage);
+    if (!raw) return DEFAULT_QUICK_BOARDS.map((fid) => ({ fid, name: "" }));
+    return normalizeQuickBoards(safeJsonParse(raw, null));
+  }
+
+  function saveQuickBoards(list, storage = getStorage()) {
+    const next = normalizeQuickBoards(list);
+    writeStorage(STORAGE_KEYS.quickBoards, JSON.stringify(next), storage);
+    return next;
+  }
+
+  function expandGroupFids(group, boards) {
+    if (!group) return [];
+    const all = Array.isArray(boards) ? boards.map((b) => String(b && b.fid || "")).filter(Boolean) : [];
+    const out = [];
+    for (const fid of group.fids || []) {
+      if (fid === "*") out.push(...all);
+      else if (fid) out.push(String(fid));
+    }
+    return Array.from(new Set(out));
   }
 
   function setUserTagRecord(uid, username, tags, note = "", storage = getStorage()) {
@@ -781,10 +916,10 @@
 
     const sublist = Array.isArray(v.sublist)
       ? v.sublist.map((s) => ({
-          fid: String(s.fid),
-          name: decodeHtmlEntities(s.name || ""),
-          todayposts: Number(s.todayposts || 0)
-        }))
+        fid: String(s.fid),
+        name: decodeHtmlEntities(s.name || ""),
+        todayposts: Number(s.todayposts || 0)
+      }))
       : [];
 
     const threads = (Array.isArray(v.forum_threadlist) ? v.forum_threadlist : []).map((t) => {
@@ -1361,8 +1496,8 @@
     const rawOpts = Array.isArray(specialPoll.polloptions)
       ? specialPoll.polloptions
       : (specialPoll.polloptions && typeof specialPoll.polloptions === "object"
-          ? Object.values(specialPoll.polloptions)
-          : []);
+        ? Object.values(specialPoll.polloptions)
+        : []);
 
     const options = rawOpts
       .filter((opt) => opt && typeof opt === "object")
@@ -1870,7 +2005,11 @@
 
   function parseNoticeHtml(html) {
     const items = [];
-    const re = /<dl\s+class="cl"[^>]*notice="(\d+)"[^>]*>([\s\S]*?)<\/dl>/gi;
+    // S1 renders each row as `<dl class="cl "  notice="12345">`: the class attribute
+    // carries a trailing space and two spaces separate it from `notice`, so a strict
+    // `class="cl"` match finds nothing and the whole list came back empty. Key off the
+    // notice attribute alone, which survives markup cosmetics.
+    const re = /<dl\b[^>]*notice="(\d+)"[^>]*>([\s\S]*?)<\/dl>/gi;
     let m;
     while ((m = re.exec(String(html || ""))) !== null) {
       const block = m[2];
@@ -1878,7 +2017,11 @@
       const timeMatch = block.match(/<span\s+class="xg1\s+xw0"[^>]*>([\s\S]*?)<\/span>/i);
       const tidMatch = block.match(/ptid=(\d+)|thread-(\d+)-/);
       const pidMatch = block.match(/pid=(\d+)/);
-      const authorMatch = block.match(/space-uid-(\d+)\.html[^>]*>([\s\S]*?)<\/a>/i);
+      // The avatar link comes first and holds no text, so prefer the sender link
+      // inside the notice body and only then fall back to the whole row.
+      const bodyHtml = ddMatch ? ddMatch[1] : block;
+      const authorMatch = bodyHtml.match(/space-uid-(\d+)\.html[^>]*>([\s\S]*?)<\/a>/i)
+        || block.match(/space-uid-(\d+)\.html[^>]*>([\s\S]*?)<\/a>/i);
       items.push({
         id: m[1],
         tid: tidMatch ? (tidMatch[1] || tidMatch[2]) : "",
@@ -2719,6 +2862,76 @@
         return parseDiscuzAjaxResult(xml);
       },
 
+      /**
+       * Read the forum's edit form for one of the current user's posts: the form's
+       * hidden fields (formhash, posttime, tid, pid, ...) plus the original source.
+       * @param options - thread id and post id to edit.
+       * @returns the hidden fields and the raw BBCode source.
+       */
+      async getPostEditForm({ tid, pid }) {
+        const xml = await fetchText(
+          `forum.php?mod=post&action=edit&tid=${encodeURIComponent(tid)}&pid=${encodeURIComponent(pid)}&mobile=no&infloat=yes&handlekey=edit&inajax=1`
+        );
+        const raw = String(xml || "");
+        const cdataMatch = raw.match(/<!\[CDATA\[([\s\S]*?)\]\]>/);
+        const inner = cdataMatch ? cdataMatch[1] : raw;
+        const taMatch = inner.match(/<textarea\b[^>]*name=["']message["'][^>]*>([\s\S]*?)<\/textarea>/i);
+        if (!taMatch) {
+          const plain = stripHtmlTags(inner).slice(0, 60);
+          throw new Error(plain || "编辑表单不可用");
+        }
+        const fields = {};
+        const inputRe = /<input\b[^>]*>/gi;
+        let m;
+        while ((m = inputRe.exec(inner)) !== null) {
+          const tag = m[0];
+          const nameM = tag.match(/\bname=["']([^"']+)["']/i);
+          if (!nameM) continue;
+          const typeM = tag.match(/\btype=["']([^"']+)["']/i);
+          const valM = tag.match(/\bvalue=["']([^"']*)["']/i);
+          const name = nameM[1];
+          const type = String(typeM ? typeM[1] : "text").toLowerCase();
+          if (type === "checkbox" || type === "radio") {
+            if (!/\bchecked\b/i.test(tag)) continue;
+          } else if (type !== "hidden" && name !== "subject") {
+            continue;
+          }
+          fields[name] = valM ? decodeHtmlEntities(valM[1]) : "";
+        }
+        return {
+          fields,
+          message: decodeHtmlEntities(taMatch[1]),
+          formhash: fields.formhash || ""
+        };
+      },
+
+      /**
+       * Submit an edit for one of the current user's posts, replaying every hidden
+       * field the edit form carried so the forum sees a complete submission.
+       * @param options - thread id, post id and the new source.
+       * @returns the parsed ajax result.
+       */
+      async submitPostEdit({ tid, pid, message }) {
+        const form = await this.getPostEditForm({ tid, pid });
+        const bodyParams = new URLSearchParams();
+        for (const [key, value] of Object.entries(form.fields)) bodyParams.set(key, value);
+        bodyParams.set("message", String(message || ""));
+        bodyParams.set("editsubmit", "yes");
+        bodyParams.set("usesig", "1");
+        if (!bodyParams.get("posttime")) bodyParams.set("posttime", String(Math.floor(Date.now() / 1000)));
+        const xml = await fetchText(
+          `forum.php?mod=post&action=edit&extra=&editsubmit=yes&tid=${encodeURIComponent(tid)}&pid=${encodeURIComponent(pid)}&infloat=yes&handlekey=edit&inajax=1`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: bodyParams.toString()
+          }
+        );
+        clearCache(`viewthread:${tid}:`);
+        clearCache(`thread-html:${tid}:`);
+        return parseDiscuzAjaxResult(xml);
+      },
+
       async createThread({ fid, subject, message, typeid = "", formhash, attachIds = [] }) {
         const bodyParams = new URLSearchParams({
           formhash: String(formhash || ""),
@@ -3424,14 +3637,52 @@
         justify-content: space-between;
         gap: 6px;
       }
+      .s1w-list-title-wrap {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        min-width: 0;
+        flex: 1 1 auto;
+        overflow: hidden;
+      }
       .s1w-list-board-name {
         font-size: 13px;
         font-weight: 700;
         color: var(--wc-text);
         white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
+        flex: 0 0 auto;
       }
+      .s1w-quick-boards {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        flex: 1 1 auto;
+        min-width: 0;
+        overflow-x: auto;
+        overflow-y: hidden;
+        white-space: nowrap;
+        cursor: grab;
+        scrollbar-width: thin;
+        scrollbar-color: var(--wc-border) transparent;
+      }
+      .s1w-quick-boards.is-dragging { cursor: grabbing; scroll-behavior: auto; }
+      .s1w-quick-boards::-webkit-scrollbar { height: 3px; }
+      .s1w-quick-boards::-webkit-scrollbar-thumb { background: var(--wc-border); border-radius: 3px; }
+      .s1w-quick-board-sep { color: var(--wc-text-3); font-size: 12px; flex: 0 0 auto; }
+      .s1w-quick-board {
+        border: none;
+        background: transparent;
+        color: var(--wc-text-2);
+        font-size: 12px;
+        line-height: 1.4;
+        padding: 2px 3px;
+        border-radius: 4px;
+        cursor: pointer;
+        white-space: nowrap;
+        flex: 0 0 auto;
+      }
+      .s1w-quick-board:hover { color: var(--wc-text); background: var(--wc-hover); }
+      .s1w-quick-board.active { color: var(--wc-text); font-weight: 700; box-shadow: inset 0 -2px 0 var(--wc-accent); }
       .s1w-list-toggles {
         display: flex;
         align-items: center;
@@ -5310,6 +5561,8 @@
       }
       .s1w-modal {
         width: min(460px, 100%);
+        max-width: 100%;
+        min-width: 0;
         max-height: 85vh;
         background: var(--wc-card-bg);
         color: var(--wc-text);
@@ -5332,10 +5585,15 @@
       .s1w-modal-body {
         padding: 14px 16px;
         overflow-y: auto;
+        overscroll-behavior: contain;
         display: flex;
         flex-direction: column;
         gap: 10px;
+        flex: 1 1 auto;
+        min-height: 0;
       }
+      /* 防止 flex 纵向容器把子块压扁（导致列表行被挤成一条缝） */
+      .s1w-modal-body > * { flex: 0 0 auto; }
       .s1w-modal-foot {
         padding: 10px 16px;
         border-top: 1px solid var(--wc-border);
@@ -5484,6 +5742,302 @@
       @media (max-width: 780px) {
         .s1w-list-panel { width: 220px !important; min-width: 180px; }
       }
+
+      /* 自定义板块分组 */
+      .s1w-drawer-cat-groups { display:flex; align-items:center; justify-content:space-between; }
+      .s1w-drawer-edit-groups {
+        border:none; background:transparent; color:var(--wc-accent); cursor:pointer;
+        font-size:11px; font-weight:500; padding:0 2px;
+      }
+      .s1w-drawer-edit-groups:hover { text-decoration:underline; }
+      .s1w-drawer-group { color:var(--wc-accent); }
+      .s1w-drawer-group .s1w-drawer-count { color:var(--wc-accent); opacity:.8; }
+      .s1w-bg-hint { margin-top:12px; font-size:11px; line-height:1.6; color:var(--wc-text-3); }
+      .s1w-bg-group-list { margin-top:10px; display:flex; flex-direction:column; gap:6px; }
+      .s1w-bg-group-row { display:flex; align-items:center; gap:6px; }
+      .s1w-bg-group {
+        flex:1 1 auto; min-width:0; border:1px solid var(--wc-border); background:var(--wc-hover); border-radius:7px;
+        padding:9px 11px; display:flex; align-items:center; justify-content:space-between;
+        cursor:pointer; font-size:13px; color:var(--wc-text); text-align:left;
+      }
+      .s1w-bg-group:hover { border-color:var(--wc-accent); }
+      .s1w-bg-group.active { background:var(--wc-accent-soft); border-color:var(--wc-accent); color:var(--wc-accent); font-weight:600; }
+      .s1w-bg-group-meta { font-size:11px; color:var(--wc-text-3); font-weight:400; }
+      .s1w-bg-group-del {
+        flex:0 0 auto; width:30px; height:34px; border:1px solid var(--wc-border); background:var(--wc-hover);
+        border-radius:7px; color:var(--wc-text-3); font-size:15px; line-height:1; cursor:pointer;
+        display:flex; align-items:center; justify-content:center;
+      }
+      .s1w-bg-group-del:hover { border-color:var(--wc-danger); color:var(--wc-danger); background:var(--wc-hover); }
+      /* 显示方式 → 两套互斥面板 */
+      .s1w-bg-panel { display:flex; flex-direction:column; gap:8px; margin-top:12px; flex:0 0 auto; }
+      .s1w-bg-panel[hidden] { display:none !important; }
+      .s1w-modal [hidden] { display:none !important; }
+      .s1w-qb-mini {
+        display:flex; flex-direction:column; align-items:flex-start; gap:8px;
+        border:1px solid var(--wc-border); border-radius:8px; padding:10px 11px; background:var(--wc-hover);
+      }
+      .s1w-qb-mini-head { display:flex; align-items:baseline; gap:8px; flex-wrap:wrap; }
+      .s1w-qb-mini-title { font-size:12.5px; font-weight:600; color:var(--wc-text); }
+      .s1w-qb-mini-meta { font-size:11px; color:var(--wc-text-3); }
+      .s1w-qb-mini-chips { display:flex; flex-wrap:wrap; align-items:center; gap:2px 0; line-height:1.7; }
+      .s1w-qb-mini-chip { font-size:12px; font-weight:600; color:var(--wc-accent); }
+      .s1w-qb-mini-chip + .s1w-qb-mini-chip::before { content:"|"; font-weight:400; color:var(--wc-text-4); margin:0 7px; }
+      .s1w-qb-mini-empty { font-size:12px; color:var(--wc-text-3); }
+      .s1w-qb-order {
+        margin-top:8px; display:flex; flex-direction:column; gap:5px;
+        height:auto; max-height:min(44vh, 264px); min-height:64px;
+        overflow-y:auto; overflow-x:hidden; overscroll-behavior:contain;
+        padding:3px 2px; flex:0 0 auto;
+      }
+      .s1w-qb-order > * { flex:0 0 auto; }
+      .s1w-qb-row {
+        display:flex; align-items:center; gap:5px; padding:3px 4px; border-radius:6px;
+        border:1px solid transparent; cursor:grab; touch-action:none; user-select:none;
+        box-sizing:border-box; min-height:32px; flex:0 0 auto;
+      }
+      .s1w-qb-row:hover { background:var(--wc-hover); }
+      .s1w-qb-row.is-sel { background:var(--wc-accent-soft); border-color:var(--wc-accent); }
+      .s1w-qb-preview-wrap {
+        margin-top:8px; display:flex; align-items:center; gap:8px;
+        border:1px dashed var(--wc-border); border-radius:6px; padding:6px 9px; background:var(--wc-hover);
+      }
+      .s1w-qb-preview-label { flex:0 0 auto; font-size:11px; color:var(--wc-text-3); }
+      .s1w-qb-preview { font-size:12px; font-weight:600; color:var(--wc-text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .s1w-qb-status { margin-top:6px; font-size:11px; color:var(--wc-text-3); min-height:14px; }
+      .s1w-qb-check { flex:0 0 auto; margin-top:6px; border-top:1px dashed var(--wc-border); padding-top:4px; }
+      .s1w-qb-check > summary {
+        list-style:none; cursor:pointer; font-size:12px; font-weight:600; color:var(--wc-text-2);
+        display:flex; align-items:center; gap:6px; padding:4px 0; user-select:none;
+      }
+      .s1w-qb-check > summary::-webkit-details-marker { display:none; }
+      .s1w-qb-check > summary::before { content:"▸"; font-size:10px; color:var(--wc-text-3); }
+      .s1w-qb-check[open] > summary::before { content:"▾"; }
+      .s1w-qb-check .s1w-bg-board-list { margin-top:4px; }
+      .s1w-qb-row { display:flex; align-items:center; gap:5px; }
+      .s1w-qb-row-no { width:16px; flex:0 0 auto; font-size:11px; color:var(--wc-text-3); text-align:center; }
+      .s1w-qb-row-name { flex:0 0 84px; min-width:0; font-size:12px; color:var(--wc-text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .s1w-qb-row .s1w-qb-alias { flex:1 1 auto; min-width:0; height:26px; font-size:12px; padding:0 7px; touch-action:auto; cursor:text; user-select:text; border-color:var(--wc-border-strong); }
+      .s1w-qb-row .s1w-qb-alias:focus { border-color:var(--wc-accent); box-shadow:0 0 0 2px var(--wc-accent-soft); outline:none; }
+      .s1w-qb-row .s1w-qb-alias::placeholder { color:var(--wc-text-3); }
+      .s1w-qb-move {
+        flex:0 0 auto; width:26px; height:26px; border:1px solid var(--wc-border); background:var(--wc-hover);
+        border-radius:6px; color:var(--wc-text-2); font-size:13px; cursor:pointer; padding:0;
+        display:flex; align-items:center; justify-content:center;
+      }
+      .s1w-qb-remove { width:32px; font-size:11px; }
+      .s1w-qb-move:hover { border-color:var(--wc-accent); color:var(--wc-accent); }
+      .s1w-qb-remove:hover { border-color:var(--wc-danger); color:var(--wc-danger); }
+      .s1w-bg-board-list {
+        max-height:min(34vh, 300px); overflow-y:auto; overscroll-behavior:contain;
+        border:1px solid var(--wc-border); border-radius:7px;
+        padding:6px 4px; background:var(--wc-hover);
+      }
+      .s1w-bg-cat { padding:6px 8px 2px; font-size:11px; font-weight:600; color:var(--wc-text-3); }
+      .s1w-bg-boards { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:2px 6px; padding:0 6px; }
+      .s1w-bg-board {
+        display:flex; align-items:center; gap:6px; padding:4px 6px; border-radius:5px;
+        font-size:12px; cursor:pointer; min-width:0;
+      }
+      .s1w-bg-board:hover { background:var(--wc-accent-soft); }
+      .s1w-bg-board input { accent-color:var(--wc-accent); cursor:pointer; flex:0 0 auto; }
+      .s1w-bg-board span:not(.s1w-bg-board-fid) { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .s1w-bg-board-fid { margin-left:auto; font-size:10px; color:var(--wc-text-3); flex:0 0 auto; }
+      .s1w-bg-board-all { margin:2px 6px 4px; border-bottom:1px solid var(--wc-border); padding-bottom:6px; font-weight:600; }
+      .s1w-bg-mode-switch { display:flex; flex-direction:column; gap:6px; }
+      .s1w-bg-mode {
+        border:1px solid var(--wc-border); background:var(--wc-hover); border-radius:7px;
+        padding:8px 11px; cursor:pointer; text-align:left; color:var(--wc-text);
+        display:flex; flex-direction:column; gap:2px;
+      }
+      .s1w-bg-mode:hover { border-color:var(--wc-accent); }
+      .s1w-bg-mode.active { background:var(--wc-accent-soft); border-color:var(--wc-accent); }
+      .s1w-bg-mode strong { font-size:13px; font-weight:600; }
+      .s1w-bg-mode.active strong { color:var(--wc-accent); }
+      .s1w-bg-mode span { font-size:11px; color:var(--wc-text-3); }
+      .s1w-board-entry-icon { display:inline-flex; align-items:center; justify-content:center; color:var(--wc-accent); }
+      .s1w-board-entry-icon svg { width:20px; height:20px; }
+      .s1w-board-entry-count {
+        font-size:11px; color:var(--wc-accent); background:var(--wc-accent-soft);
+        border-radius:10px; padding:1px 7px; margin-left:auto;
+      }
+      .s1w-board-entry-chevron { color:var(--wc-text-4); display:flex; align-items:center; }
+      .s1w-board-entry-hint { padding:14px 12px; font-size:11px; line-height:1.6; color:var(--wc-text-3); text-align:center; }
+      @media (max-width: 520px) {
+        .s1w-bg-boards { grid-template-columns:1fr; }
+      }
+
+      /* ===== 手机窄屏适配（v0.2.25 单栏切换 / v0.2.26 正文宽度 + 输入区折叠）===== */
+      /* 返回按钮默认全端隐藏，仅窄屏详情态显示（桌面三栏不需要） */
+      html.s1-wecom-theme #s1-wecom-root .s1w-mobile-back { display: none; }
+      /* 输入区折叠条：桌面端不需要，窄屏样式见下方媒体查询 */
+      html.s1-wecom-theme #s1-wecom-root .s1w-composer-toggle { display: none; }
+      @media (max-width: 900px) {
+        /* 列表态：帖子列表占满可用宽度，正文面板收起 */
+        html.s1-wecom-theme #s1-wecom-root .s1w-list-panel {
+          width: auto !important;
+          flex: 1 1 auto !important;
+          min-width: 0 !important;
+          max-width: none !important;
+        }
+        html.s1-wecom-theme #s1-wecom-root .s1w-chat-panel { display: none !important; }
+        html.s1-wecom-theme #s1-wecom-root .s1w-mobile-back { display: none !important; }
+
+        /* 详情态：导航/抽屉/列表收起，正文占满整屏 */
+        html.s1-wecom-theme #s1-wecom-root.s1w-mobile-detail .s1w-rail,
+        html.s1-wecom-theme #s1-wecom-root.s1w-mobile-detail .s1w-drawer,
+        html.s1-wecom-theme #s1-wecom-root.s1w-mobile-detail .s1w-list-panel { display: none !important; }
+        html.s1-wecom-theme #s1-wecom-root.s1w-mobile-detail .s1w-chat-panel {
+          display: flex !important;
+          flex: 1 1 auto !important;
+          width: 100% !important;
+        }
+        /* 返回按钮只在详情态显示 */
+        html.s1-wecom-theme #s1-wecom-root.s1w-mobile-detail .s1w-mobile-back {
+          display: inline-flex !important;
+          align-items: center;
+          justify-content: center;
+          width: 32px;
+          height: 32px;
+          flex: 0 0 auto;
+          margin-right: 6px;
+          border: none;
+          border-radius: 8px;
+          background: var(--wc-hover);
+          color: var(--wc-text);
+          cursor: pointer;
+        }
+        /* 折叠条：收起时是一整条占位，展开时变成右上角"收起"小按钮 */
+        html.s1-wecom-theme #s1-wecom-root .s1w-composer-toggle {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          width: 100%;
+          height: 38px;
+          padding: 0 12px;
+          border: 1px solid var(--wc-border);
+          border-radius: 10px;
+          background: var(--wc-surface-2);
+          color: var(--wc-text-3);
+          font-size: 14px;
+          line-height: 1;
+          text-align: left;
+          cursor: pointer;
+        }
+        html.s1-wecom-theme #s1-wecom-root .s1w-composer-toggle-open { display: inline; }
+        html.s1-wecom-theme #s1-wecom-root .s1w-composer-toggle-close { display: none; }
+        html.s1-wecom-theme #s1-wecom-root .s1w-composer:not(.is-collapsed) .s1w-composer-toggle {
+          align-self: flex-end;
+          width: auto;
+          height: 24px;
+          padding: 0 9px;
+          border: none;
+          border-radius: 7px;
+          background: transparent;
+          font-size: 12px;
+        }
+        html.s1-wecom-theme #s1-wecom-root .s1w-composer:not(.is-collapsed) .s1w-composer-toggle-open { display: none; }
+        html.s1-wecom-theme #s1-wecom-root .s1w-composer:not(.is-collapsed) .s1w-composer-toggle-close { display: inline; }
+
+        /* 折叠态：工具栏浮到折叠条右侧，只留"‹ 页码 ›"，阅读时也能翻页 */
+        html.s1-wecom-theme #s1-wecom-root .s1w-composer.is-collapsed { position: relative; }
+        html.s1-wecom-theme #s1-wecom-root .s1w-composer.is-collapsed .s1w-composer-toolbar {
+          position: absolute;
+          right: 8px;
+          top: 6px;
+          height: 38px;
+          padding: 0;
+          gap: 0;
+          align-items: center;
+          z-index: 3;
+        }
+        html.s1-wecom-theme #s1-wecom-root .s1w-composer.is-collapsed .s1w-composer-toolbar > .s1w-icon-btn,
+        html.s1-wecom-theme #s1-wecom-root .s1w-composer.is-collapsed .s1w-composer-toolbar > .s1w-attach-input {
+          display: none !important;
+        }
+        /* 窄屏工具行本来就挤：翻页只留"‹ 页码 ›"，首页/末页省掉 */
+        html.s1-wecom-theme #s1-wecom-root .s1w-pager-btn[data-pager="first"],
+        html.s1-wecom-theme #s1-wecom-root .s1w-pager-btn[data-pager="last"] {
+          display: none !important;
+        }
+        /* 浮动上下箭头缩小靠边，减少压住正文 */
+        html.s1-wecom-theme #s1-wecom-root .s1w-float-nav { right: 4px; bottom: 10px; gap: 5px; }
+        html.s1-wecom-theme #s1-wecom-root .s1w-float-btn { width: 30px; height: 30px; opacity: 0.92; }
+        html.s1-wecom-theme #s1-wecom-root .s1w-composer.is-collapsed .s1w-composer-toggle { padding-right: 136px; }
+
+        /* 窄屏给标题让位，隐藏低优先级工具 */
+        html.s1-wecom-theme #s1-wecom-root.s1w-mobile-detail .s1w-chat-tools [data-action="watermark-modal"] { display: none !important; }
+        html.s1-wecom-theme #s1-wecom-root.s1w-mobile-detail .s1w-tool-pill { display: none !important; }
+        html.s1-wecom-theme #s1-wecom-root.s1w-mobile-detail .s1w-chat-header { gap: 6px; padding: 0 8px; }
+
+        /* ---- 正文排版：手机上让气泡吃满可用宽度，字号/行距更易读 ---- */
+        html.s1-wecom-theme #s1-wecom-root .s1w-chat-scroll { padding: 10px 8px 16px; }
+        html.s1-wecom-theme #s1-wecom-root .s1w-msg-row { gap: 7px; margin-bottom: 12px; }
+        html.s1-wecom-theme #s1-wecom-root .s1w-msg-col {
+          max-width: calc(100% - 41px) !important;
+          min-width: 0 !important;
+          align-items: stretch;
+        }
+        /* 关键：气泡右侧那组操作按钮（引用/加减鹅/复制/编辑）原本是 flex 子项，
+           即使 opacity:0 也占着约 94px，把气泡挤窄。改成浮层后气泡才能吃满宽度。 */
+        html.s1-wecom-theme #s1-wecom-root .s1w-bubble-wrap {
+          position: relative;
+          display: block !important;
+          width: 100% !important;
+        }
+        html.s1-wecom-theme #s1-wecom-root .s1w-bubble {
+          display: block !important;
+          width: 100% !important;
+          box-sizing: border-box;
+        }
+        html.s1-wecom-theme #s1-wecom-root .s1w-msg-actions {
+          position: absolute;
+          right: 8px;
+          top: 8px;
+          z-index: 6;
+          opacity: 0;
+          pointer-events: none;
+          padding: 2px 4px;
+          border-radius: 8px;
+          border: 1px solid var(--wc-border);
+          background: var(--wc-surface-2);
+          box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+        }
+        html.s1-wecom-theme #s1-wecom-root .s1w-msg-row.is-actions-open .s1w-msg-actions,
+        html.s1-wecom-theme #s1-wecom-root .s1w-msg-actions:focus-within {
+          opacity: 1;
+          pointer-events: auto;
+        }
+        html.s1-wecom-theme #s1-wecom-root .s1w-bubble {
+          font-size: 15px;
+          line-height: 1.72;
+          padding: 10px 12px;
+          border-radius: 10px;
+        }
+        html.s1-wecom-theme #s1-wecom-root .s1w-bubble-content { font-size: 15px; line-height: 1.72; }
+        html.s1-wecom-theme #s1-wecom-root .s1w-bubble p { margin: 0 0 8px; }
+        html.s1-wecom-theme #s1-wecom-root .s1w-bubble p:last-child { margin-bottom: 0; }
+        html.s1-wecom-theme #s1-wecom-root .s1w-bubble img.s1-content-img {
+          max-width: 100% !important;
+          height: auto !important;
+        }
+        html.s1-wecom-theme #s1-wecom-root .s1w-bubble .s1w-table-wrap { max-width: 100%; }
+        html.s1-wecom-theme #s1-wecom-root .s1w-msg-meta { font-size: 11.5px; }
+
+        /* ---- 输入区折叠：默认一条"输入回复…"，点击才展开 ---- */
+        html.s1-wecom-theme #s1-wecom-root .s1w-composer {
+          padding: 6px 8px calc(8px + env(safe-area-inset-bottom, 0px));
+        }
+        html.s1-wecom-theme #s1-wecom-root .s1w-composer.is-collapsed { gap: 0; }
+        html.s1-wecom-theme #s1-wecom-root .s1w-composer.is-collapsed .s1w-textarea,
+        html.s1-wecom-theme #s1-wecom-root .s1w-composer.is-collapsed .s1w-bbcode-preview,
+        html.s1-wecom-theme #s1-wecom-root .s1w-composer.is-collapsed .s1w-composer-bottom {
+          display: none !important;
+        }
+        html.s1-wecom-theme #s1-wecom-root .s1w-composer.is-collapsed .s1w-reply-preview:not(.visible) {
+          display: none !important;
+        }
+      }
     `;
   }
 
@@ -5547,6 +6101,7 @@
             <div class="s1w-popover-menu s1w-rail-menu" hidden style="left:58px;bottom:8px;">
               <button type="button" class="s1w-menu-item" data-menu-action="font-settings"><span>字体与字号</span><span data-font-summary></span></button>
               <button type="button" class="s1w-menu-item" data-menu-action="poll-settings"><span>监控与刷新频率</span><span data-poll-summary>${escapeHtml(pollSummary)}</span></button>
+              <button type="button" class="s1w-menu-item" data-menu-action="board-groups"><span>自定义板块</span><span>入口 / 聚合 · v${SCRIPT_VERSION}</span></button>
               <button type="button" class="s1w-menu-item" data-menu-action="tags-manager"><span>用户标签</span></button>
               <button type="button" class="s1w-menu-item" data-menu-action="app-login"><span>App 接口登录</span><span data-app-login-state>${state.appSid ? "已登录" : "未配置"}</span></button>
               <button type="button" class="s1w-menu-item" data-menu-action="toggle-hide-tail"><span>隐藏小尾巴</span><span data-hide-tail-state>${state.hideTail !== false ? "开" : "关"}</span></button>
@@ -5572,7 +6127,10 @@
             <button type="button" class="s1w-icon-btn s1w-new-thread-btn" data-action="new-thread" title="发新帖">${ICONS.plus}</button>
           </div>
           <div class="s1w-list-subheader">
-            <span class="s1w-list-board-name">加载中</span>
+            <div class="s1w-list-title-wrap">
+              <span class="s1w-list-board-name">加载中</span>
+              <div class="s1w-quick-boards" data-quick-boards></div>
+            </div>
             <div class="s1w-list-toggles">
               <button type="button" class="s1w-icon-btn ${state.hideUnreadBadge ? "active" : ""}" data-action="toggle-hide-unread" title="${state.hideUnreadBadge ? "显示未读数字" : "隐藏未读数字"}">${state.hideUnreadBadge ? ICONS.eyeOff : ICONS.eye}</button>
               <button type="button" class="s1w-icon-btn ${state.noImageMode ? "active" : ""}" data-action="toggle-no-image" title="帖子无图模式">${ICONS.noImage}</button>
@@ -5585,6 +6143,7 @@
 
         <main class="s1w-chat-panel" aria-label="帖子内容">
           <header class="s1w-chat-header">
+            <button type="button" class="s1w-mobile-back" data-action="mobile-back" title="返回列表" aria-label="返回列表"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg></button>
             <div class="s1w-chat-head-main">
               <div class="s1w-chat-title-row">
                 <span class="s1w-chat-title">Stage1st</span>
@@ -5617,6 +6176,10 @@
           </div>
 
           <footer class="s1w-composer">
+            <button type="button" class="s1w-composer-toggle" data-action="composer-toggle" aria-label="展开或收起输入框">
+              <span class="s1w-composer-toggle-open">输入回复…</span>
+              <span class="s1w-composer-toggle-close">收起 ⌄</span>
+            </button>
             <div class="s1w-reply-preview">
               <span class="s1w-reply-preview-text"></span>
               <button type="button" class="s1w-icon-btn" data-action="clear-quote" title="取消引用">${ICONS.close}</button>
@@ -5663,8 +6226,21 @@
     `;
   }
 
-  function renderDrawerHtml(categories, activeFid) {
-    return (categories || [])
+  function renderDrawerHtml(categories, activeFid, boardGroups) {
+    const cfg = boardGroups || defaultBoardGroups();
+    const groupsHtml = (cfg.groups || [])
+      .map((g) => {
+        const fid = makeGroupFid(g.id);
+        const isStar = (g.fids || []).includes("*");
+        return `
+          <button type="button" class="s1w-drawer-board s1w-drawer-group ${String(fid) === String(activeFid) ? "active" : ""}" data-fid="${escapeHtml(fid)}">
+            <span>${isStar ? "◎ " : "◇ "}${escapeHtml(g.name)}</span>
+            <span class="s1w-drawer-count">${isStar ? "全部" : (g.fids || []).length}</span>
+          </button>
+        `;
+      })
+      .join("");
+    const boardCatsHtml = (categories || [])
       .map((cat) => {
         const boardsHtml = (cat.boards || [])
           .map((b) => {
@@ -5680,6 +6256,28 @@
         return `<div class="s1w-drawer-cat">${escapeHtml(cat.name)}</div>${boardsHtml}`;
       })
       .join("");
+    return `<div class="s1w-drawer-cat s1w-drawer-cat-groups">自定义板块 <button type="button" class="s1w-drawer-edit-groups" data-action="edit-board-groups" title="管理自定义板块">管理</button></div>${groupsHtml}${boardCatsHtml}`;
+  }
+
+  function renderQuickBoardsHtml(state) {
+    const entries = Array.isArray(state.quickBoards) ? state.quickBoards : [];
+    if (!entries.length || state.navTab !== "msg") return "";
+    const byFid = new Map((state.boards || []).map((b) => [String(b.fid), b]));
+    const currentFid = String(state.listFid || state.activeFid || "");
+    const links = entries
+      .map((entry) => {
+        const isObj = entry && typeof entry === "object" && !Array.isArray(entry);
+        const f = String((isObj ? entry.fid : entry) == null ? "" : (isObj ? entry.fid : entry)).trim();
+        if (!f || isGroupFid(f)) return "";
+        const board = byFid.get(f);
+        const customName = isObj ? String(entry.name || "").trim() : "";
+        const name = customName || (board ? board.name : f);
+        const active = f === currentFid ? " active" : "";
+        return `<button type="button" class="s1w-quick-board${active}" data-quick-board="${escapeHtml(f)}" title="进入${escapeHtml(board ? board.name : name)}">${escapeHtml(name)}</button>`;
+      })
+      .filter(Boolean)
+      .join("");
+    return links ? `<span class="s1w-quick-board-sep">|</span>${links}` : "";
   }
 
   function renderFilterBarHtml(state) {
@@ -5732,6 +6330,35 @@
       return `<div class="s1w-empty-state">暂无内容</div>`;
     }
 
+    // 板块入口模式：消息列表展示分组内各板块的入口。
+    if (items.every((it) => it && it.isBoardEntry)) {
+      const rows = items
+        .map((entry) => {
+          const fid = String(entry.entryFid || "");
+          const count = Number(entry.todayposts || 0);
+          return `
+            <div role="button" tabindex="0" class="s1w-conv-item s1w-board-entry" data-board-entry="${escapeHtml(fid)}">
+              <div class="s1w-conv-avatar">
+                <span class="s1w-board-entry-icon">${ICONS.boards}</span>
+              </div>
+              <div class="s1w-conv-body">
+                <div class="s1w-conv-top">
+                  <span class="s1w-conv-title">${escapeHtml(entry.entryName || `板块 ${fid}`)}</span>
+                  ${count > 0 ? `<span class="s1w-board-entry-count">${count}</span>` : ""}
+                </div>
+                <div class="s1w-conv-bottom">
+                  <span class="s1w-conv-preview">${escapeHtml(entry.description || "点击进入板块")}</span>
+                </div>
+              </div>
+              <span class="s1w-board-entry-chevron">${ICONS.chevronRight}</span>
+            </div>
+          `;
+        })
+        .join("");
+      const hint = `<div class="s1w-board-entry-hint">点击板块查看其中的主题 · 在设置中可切换为“合并显示帖子”</div>`;
+      return `${rows}${hint}`;
+    }
+
     const lastReadMap = state.lastReadMap || {};
     const pinnedMap = state.pinnedThreads || {};
     const hideUnread = Boolean(state.hideUnreadBadge);
@@ -5756,11 +6383,11 @@
           <div role="button" tabindex="0" class="s1w-conv-item ${active ? "active" : ""} ${isPinned ? "is-pinned" : ""} ${isFloating ? "s1w-conv-float-up" : ""}" data-tid="${escapeHtml(tid)}" data-fid="${escapeHtml(item.fid || "")}" data-pid="${escapeHtml(item.pid || "")}">
             <div class="s1w-conv-avatar">
               ${renderAvatarHtml({
-                uid: item.authorid,
-                name: item.author || displayTitle,
-                avatarUrl: item.avatarUrl,
-                size: "small"
-              })}
+          uid: item.authorid,
+          name: item.author || displayTitle,
+          avatarUrl: item.avatarUrl,
+          size: "small"
+        })}
               ${showBadge ? `<span class="s1w-unread-badge">${badgeText}</span>` : ""}
             </div>
             <div class="s1w-conv-body">
@@ -5776,8 +6403,8 @@
               </div>
             </div>
             ${tid
-              ? `<button type="button" class="s1w-conv-pin-btn ${isPinned ? "pinned" : ""}" data-pin-tid="${escapeHtml(tid)}" title="${isPinned ? "取消置顶" : "置顶帖子"}">${ICONS.pin}</button>`
-              : ""}
+            ? `<button type="button" class="s1w-conv-pin-btn ${isPinned ? "pinned" : ""}" data-pin-tid="${escapeHtml(tid)}" title="${isPinned ? "取消置顶" : "置顶帖子"}">${ICONS.pin}</button>`
+            : ""}
           </div>
         `;
       })
@@ -5891,7 +6518,7 @@
       const idx = plainMatch.index ?? (body.length - plainMatch[0].length);
       const prefix = plainMatch[1] || "";
       if (!(idx > 0 && !prefix && !/[>\s\u00a0;]/.test(body[idx - 1])) &&
-          !(prefix.startsWith("-") && idx > 0 && !/[>\s\u00a0;]/.test(body[idx - 1]))) {
+        !(prefix.startsWith("-") && idx > 0 && !/[>\s\u00a0;]/.test(body[idx - 1]))) {
         const before = body.slice(0, idx);
         if (!isInsideQuoteBlock(before)) {
           return finalizeStrippedTail(raw, before, endClose);
@@ -6092,11 +6719,11 @@
           <article class="s1w-msg-row ${isMe ? "is-me" : ""} ${hideAvatarCls}" id="s1w-post-${escapeHtml(p.pid)}" data-pid="${escapeHtml(p.pid)}" data-page="${postPage}" data-floor="${p.floor}" data-author="${escapeHtml(p.author)}" data-authorid="${escapeHtml(p.authorid)}">
             <button type="button" class="s1w-msg-avatar-btn" data-profile-uid="${escapeHtml(p.authorid)}" data-profile-name="${escapeHtml(p.author)}" title="查看资料">
               ${renderAvatarHtml({
-                uid: p.authorid,
-                name: p.author,
-                avatarUrl: p.avatarUrl,
-                size: "small"
-              })}
+          uid: p.authorid,
+          name: p.author,
+          avatarUrl: p.avatarUrl,
+          size: "small"
+        })}
             </button>
             <div class="s1w-msg-col">
               <div class="s1w-msg-meta">
@@ -6121,6 +6748,7 @@
                   <button type="button" class="s1w-icon-btn" data-post-action="quote" title="引用回复">${ICONS.reply}</button>
                   <button type="button" class="s1w-icon-btn" data-post-action="rate" title="加减鹅">${ICONS.goose}</button>
                   <button type="button" class="s1w-icon-btn" data-post-action="copy-link" title="复制楼层链接">${ICONS.link}</button>
+                  ${isMe && p.pid ? `<button type="button" class="s1w-icon-btn" data-post-action="edit" title="编辑该回帖">${ICONS.edit}</button>` : ""}
                 </div>
               </div>
             </div>
@@ -6184,15 +6812,15 @@
       );
       bodyHtml = imgs.length
         ? `<div class="s1w-rec-img-grid">${imgs
-            .map(
-              (img) => `
+          .map(
+            (img) => `
                 <div class="s1w-rec-img-card" data-rec-preview-img="${escapeHtml(img.url)}" title="#${img.floor} ${escapeHtml(img.author)}">
                   <img src="${escapeHtml(img.url)}" alt="#${img.floor}" loading="lazy" />
                   <button type="button" class="s1w-rec-img-floor" data-rec-jump-pid="${escapeHtml(img.pid)}" title="跳转到该楼层">#${img.floor}</button>
                 </div>
               `
-            )
-            .join("")}</div>`
+          )
+          .join("")}</div>`
         : `<div class="s1w-empty-state">已加载楼层中暂无图片</div>`;
     } else if (tab === "links") {
       const linkList = media.links.filter((lk) =>
@@ -6200,8 +6828,8 @@
       );
       bodyHtml = linkList.length
         ? linkList
-            .map(
-              (lk) => `
+          .map(
+            (lk) => `
                 <div class="s1w-rec-link-row">
                   <div class="s1w-rec-item-head">
                     <span class="s1w-rec-item-author">${escapeHtml(lk.author)}</span>
@@ -6210,8 +6838,8 @@
                   <a class="s1w-rec-link-url" href="${escapeHtml(lk.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(lk.text)}</a>
                 </div>
               `
-            )
-            .join("")
+          )
+          .join("")
         : `<div class="s1w-empty-state">已加载楼层中暂无链接</div>`;
     } else {
       const filteredPosts = normalizedPosts.filter((p) => {
@@ -6221,15 +6849,15 @@
       let lastDay = "";
       bodyHtml = filteredPosts.length
         ? filteredPosts
-            .map((p) => {
-              const day = formatDayKey(p.datelineTs);
-              const daySep = day && day !== lastDay ? `<div class="s1w-rec-date-sep">${escapeHtml(day.slice(5).replace("-", "/"))}</div>` : "";
-              if (day) lastDay = day;
-              const attachList = p.attachments || [];
-              const plain = stripHtmlTags(p.bodyHtml || "")
-                || (attachList.some((a) => a.isImage === false) ? "[附件]" : (attachList.length ? "[图片]" : "(无文本)"));
-              const timeStr = p.datelineTs ? formatFullTime(p.datelineTs).slice(5) : p.datelineText;
-              return `${daySep}
+          .map((p) => {
+            const day = formatDayKey(p.datelineTs);
+            const daySep = day && day !== lastDay ? `<div class="s1w-rec-date-sep">${escapeHtml(day.slice(5).replace("-", "/"))}</div>` : "";
+            if (day) lastDay = day;
+            const attachList = p.attachments || [];
+            const plain = stripHtmlTags(p.bodyHtml || "")
+              || (attachList.some((a) => a.isImage === false) ? "[附件]" : (attachList.length ? "[图片]" : "(无文本)"));
+            const timeStr = p.datelineTs ? formatFullTime(p.datelineTs).slice(5) : p.datelineText;
+            return `${daySep}
                 <button type="button" class="s1w-rec-item" data-rec-jump-pid="${escapeHtml(p.pid)}">
                   <div class="s1w-rec-item-avatar">
                     ${renderAvatarHtml({ uid: p.authorid, name: p.author, avatarUrl: p.avatarUrl, size: "small" })}
@@ -6243,8 +6871,8 @@
                   </div>
                 </button>
               `;
-            })
-            .join("")
+          })
+          .join("")
         : `<div class="s1w-empty-state">未找到匹配的楼层</div>`;
     }
 
@@ -6274,7 +6902,7 @@
           </select>
         </div>
         ${thread
-          ? `<div class="s1w-records-jump-bar">
+        ? `<div class="s1w-records-jump-bar">
                <span class="s1w-records-jump-group">
                  <span>第</span>
                  <input type="number" class="s1w-records-num s1w-rec-page-input" min="1" max="${totalPages}" value="${Math.max(1, Number(state.threadPage || 1))}" aria-label="页码" />
@@ -6289,7 +6917,7 @@
                  ${loadedMax < totalPages ? `<button type="button" class="s1w-records-mini-btn" data-rec-jump="load-more">加载下页</button>` : ""}
                </span>
              </div>`
-          : ""}
+        : ""}
       </div>
       <div class="s1w-records-body">${bodyHtml}</div>
     `;
@@ -6305,11 +6933,11 @@
       <div class="s1w-self-accounts">
         <div class="s1w-self-sec-title">已保存账号</div>
         ${accounts
-          .map((acc) => {
-            const accKey = acc.uid && acc.uid !== "0" ? String(acc.uid) : String(acc.loginName || acc.username);
-            const accName = acc.username || acc.loginName || `UID ${accKey}`;
-            const isCurrent = !isGuest && ((acc.uid && String(acc.uid) === uid) || accName === name);
-            return `
+        .map((acc) => {
+          const accKey = acc.uid && acc.uid !== "0" ? String(acc.uid) : String(acc.loginName || acc.username);
+          const accName = acc.username || acc.loginName || `UID ${accKey}`;
+          const isCurrent = !isGuest && ((acc.uid && String(acc.uid) === uid) || accName === name);
+          return `
               <div class="s1w-account-row ${isCurrent ? "current" : ""}">
                 <button type="button" class="s1w-account-switch" data-switch-account="${escapeHtml(accKey)}" title="${isCurrent ? "当前登录账号" : "切换到此账号"}">
                   ${renderAvatarHtml({ uid: acc.uid, name: accName, avatarUrl: acc.avatar, size: "small" })}
@@ -6319,8 +6947,8 @@
                 <button type="button" class="s1w-account-remove" data-remove-account="${escapeHtml(accKey)}" title="移除记录">×</button>
               </div>
             `;
-          })
-          .join("")}
+        })
+        .join("")}
       </div>
     `;
   }
@@ -6504,6 +7132,25 @@
     const isLiveHost = /(?:^|\.)(?:stage1st|saraba1st)\.com$/i.test(location.hostname);
     const initialHref = location.href;
     const initialRoute = parseStage1stRoute(location.pathname, location.search);
+    const initialBoardGroups = readBoardGroups();
+    const initialQuickBoards = readQuickBoards();
+    // 板块入口模式固定以“全部板块”为入口来源；只有合并显示才用当前分组。
+    const defaultListFid = makeGroupFid(
+      initialBoardGroups.viewMode === GROUP_VIEW_ENTRIES ? BUILTIN_ALL_GROUP_ID : initialBoardGroups.activeId
+    );
+    // 一次性迁移：老版本只记录单个板块 fid，升级后默认进入“全部板块”聚合视图。
+    let storedLastFid = readStorage(STORAGE_KEYS.lastFid, "");
+    if (!initialRoute.fid && !isGroupFid(storedLastFid) && readStorage(STORAGE_KEYS.boardGroupsMigrated, "") !== "1") {
+      storedLastFid = defaultListFid;
+      writeStorage(STORAGE_KEYS.lastFid, defaultListFid);
+      writeStorage(STORAGE_KEYS.boardGroupsMigrated, "1");
+    }
+    const restoredListFid = initialRoute.fid || storedLastFid || defaultListFid;
+    // 入口模式下若上次停留的是某个分组，回到“全部板块”入口列表。
+    const listFidAfterRestore =
+      !initialRoute.fid && initialBoardGroups.viewMode === GROUP_VIEW_ENTRIES && isGroupFid(restoredListFid)
+        ? makeGroupFid(BUILTIN_ALL_GROUP_ID)
+        : restoredListFid;
 
     const state = {
       viewMode: readStorage(STORAGE_KEYS.viewMode, "im") === "native" ? "native" : "im",
@@ -6528,11 +7175,17 @@
       user: { uid: "0", username: "", avatar: "", formhash: "", unreadCount: 0 },
       categories: [],
       boards: [...FALLBACK_BOARDS.forums],
+      boardGroups: initialBoardGroups,
+      quickBoards: initialQuickBoards,
       drawerOpen: false,
       navTab: "msg",
-      activeFid: initialRoute.fid || readStorage(STORAGE_KEYS.lastFid, "6") || "6",
-      listFid: initialRoute.fid || readStorage(STORAGE_KEYS.lastFid, "6") || "6",
-      activeBoardName: "动漫论坛",
+      activeFid: listFidAfterRestore,
+      listFid: listFidAfterRestore,
+      activeBoardName: (() => {
+        if (!isGroupFid(listFidAfterRestore)) return "动漫论坛";
+        const g = initialBoardGroups.groups.find((x) => String(x.id) === groupIdFromFid(listFidAfterRestore));
+        return g ? g.name : "自定义板块";
+      })(),
       listFilter: "all",
       activeTypeId: initialRoute.typeid || "",
       threadtypes: [],
@@ -6556,6 +7209,7 @@
       chatLoading: false,
       chatError: null,
       quoteReply: null,
+      editTarget: null,
       composerPreview: false,
       selfProfile: null,
       recordsOpen: false,
@@ -6608,10 +7262,10 @@
       "data:image/svg+xml;charset=utf-8," +
       encodeURIComponent(
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">' +
-          '<rect width="64" height="64" rx="14" fill="#267EF0"/>' +
-          '<circle cx="24" cy="30" r="8" fill="#fff"/>' +
-          '<circle cx="42" cy="34" r="7" fill="#D8EAFF"/>' +
-          '<path d="M18 44c0-5 12-5 12 0" fill="#fff"/>' +
+        '<rect width="64" height="64" rx="14" fill="#267EF0"/>' +
+        '<circle cx="24" cy="30" r="8" fill="#fff"/>' +
+        '<circle cx="42" cy="34" r="7" fill="#D8EAFF"/>' +
+        '<path d="M18 44c0-5 12-5 12 0" fill="#fff"/>' +
         "</svg>"
       );
 
@@ -6655,13 +7309,34 @@
       const allowShell = !route.skipLock || Boolean(window.__S1_WECOM_PREVIEW__);
       const shouldLock = state.viewMode === "im" && allowShell;
       const html = document.documentElement;
+      // @run-at document-start 时 <html> 可能尚未创建（部分手机浏览器注入更早），
+      // 此时直接返回，等 mount() 里 html 必存在时再执行，避免整个脚本启动即崩溃。
+      if (!html || !html.classList) return;
       html.classList.add(ROOT_CLASS);
       html.classList.toggle(LOCK_CLASS, shouldLock);
       html.classList.toggle("wecom-dark", isDarkActive());
       html.style.setProperty("--wc-list", `${state.listWidth}px`);
+      syncViewport(shouldLock);
       applyFontSettings();
       syncFavicon();
       updatePageTitle();
+    }
+
+    function syncViewport(locked) {
+      const head = document.head;
+      if (!head || document.readyState === "loading") return;
+      if (!locked) {
+        head.querySelector("#s1w-viewport")?.remove();
+        return;
+      }
+      if (head.querySelector('meta[name="viewport" i]')) return;
+
+      // 缺少视口声明时，手机浏览器会按桌面宽度布局，无法触发单栏样式。
+      const viewport = document.createElement("meta");
+      viewport.id = "s1w-viewport";
+      viewport.name = "viewport";
+      viewport.content = "width=device-width, initial-scale=1";
+      head.appendChild(viewport);
     }
 
     /** 把字体偏好落到 :root 上的 CSS 变量，样式表通过变量实时生效，无需重建。 */
@@ -6682,6 +7357,35 @@
       } else {
         html.style.removeProperty("--s1w-font-family");
         html.classList.remove("s1w-font-custom");
+      }
+    }
+
+    // 手机窄屏单栏切换：只在窄屏生效，桌面三栏布局行为不变
+    function isNarrowScreen() {
+      return !!(window.matchMedia && window.matchMedia("(max-width: 900px)").matches);
+    }
+    function setMobileDetail(on) {
+      if (!rootEl) return;
+      const wasDetail = rootEl.classList.contains("s1w-mobile-detail");
+      rootEl.classList.toggle("s1w-mobile-detail", Boolean(on));
+      if (!on && wasDetail && isNarrowScreen() && state.viewMode === "im") {
+        state.activeThread = null; // 返回列表时避免标题仍停留在帖子名
+        updatePageTitle();
+      }
+    }
+
+    // 手机窄屏：输入区默认折叠成一条，点一下才展开，把高度让给正文
+    function setComposerCollapsed(collapsed) {
+      if (!rootEl) return;
+      const composer = rootEl.querySelector(".s1w-composer");
+      if (!composer) return;
+      const want = Boolean(collapsed) && isNarrowScreen();
+      composer.classList.toggle("is-collapsed", want);
+      const ta = composer.querySelector(".s1w-textarea");
+      if (want) {
+        if (ta && document.activeElement === ta) { try { ta.blur(); } catch { } }
+      } else if (!collapsed && ta && !ta.disabled) {
+        setTimeout(() => { try { ta.focus({ preventScroll: true }); } catch { } }, 40);
       }
     }
 
@@ -6792,7 +7496,10 @@
       const quoteText = rootEl.querySelector(".s1w-reply-preview-text");
 
       if (quoteBar && quoteText) {
-        if (state.quoteReply) {
+        if (state.editTarget) {
+          quoteBar.classList.add("visible");
+          quoteText.textContent = `编辑 #${state.editTarget.floor}（点右侧 × 取消）`;
+        } else if (state.quoteReply) {
           quoteBar.classList.add("visible");
           quoteText.textContent = `引用 #${state.quoteReply.floor} ${state.quoteReply.author}`;
         } else {
@@ -6836,15 +7543,30 @@
       }
       if (textarea) {
         textarea.disabled = false;
-        textarea.placeholder = "输入回复，Enter 发送，Shift+Enter 换行";
+        textarea.placeholder = state.editTarget
+          ? "修改回帖内容，Enter 确认，Shift+Enter 换行"
+          : "输入回复，Enter 发送，Shift+Enter 换行";
       }
       if (sendBtn) {
         sendBtn.disabled = false;
-        sendBtn.textContent = "发送";
+        sendBtn.textContent = state.editTarget ? "确认" : "发送";
       }
       if (statusEl) {
         statusEl.innerHTML = `<button type="button" class="s1w-composer-account-btn" data-action="composer-account-menu" title="切换发帖账号">${escapeHtml(state.user.username)} ▾</button>`;
       }
+    }
+
+    /**
+     * Empty the reply box and leave preview mode, so content loaded for an abandoned
+     * edit can never be submitted as a fresh reply.
+     */
+    function clearComposerInput() {
+      const ta = rootEl?.querySelector(".s1w-textarea");
+      if (ta) ta.value = "";
+      state.pendingAttachments = [];
+      if (typeof renderAttachBar === "function") renderAttachBar();
+      state.composerPreview = false;
+      renderComposerPreview();
     }
 
     function renderComposerPreview() {
@@ -6931,7 +7653,7 @@
       if (drawer) {
         drawer.classList.toggle("open", state.drawerOpen);
         const body = drawer.querySelector(".s1w-drawer-body");
-        if (body) body.innerHTML = renderDrawerHtml(state.categories, state.listFid || state.activeFid);
+        if (body) body.innerHTML = renderDrawerHtml(state.categories, state.listFid || state.activeFid, state.boardGroups);
       }
 
       const bNameEl = rootEl.querySelector(".s1w-list-board-name");
@@ -6939,6 +7661,8 @@
         const titles = { fav: "我的收藏", notif: "站内提醒", history: "浏览历史", search: "全站搜索" };
         bNameEl.textContent = titles[state.navTab] || state.activeBoardName || "帖子列表";
       }
+      const quickEl = rootEl.querySelector("[data-quick-boards]");
+      if (quickEl) quickEl.innerHTML = renderQuickBoardsHtml(state);
       updateUnreadToggleButton();
       const noImgBtn = rootEl.querySelector('[data-action="toggle-no-image"]');
       if (noImgBtn) noImgBtn.classList.toggle("active", state.noImageMode);
@@ -6966,6 +7690,8 @@
         const titles = { fav: "我的收藏", notif: "站内提醒", history: "浏览历史", search: "全站搜索" };
         bNameEl.textContent = titles[state.navTab] || state.activeBoardName || "帖子列表";
       }
+      const quickEl = rootEl.querySelector("[data-quick-boards]");
+      if (quickEl) quickEl.innerHTML = renderQuickBoardsHtml(state);
       const filterRow = rootEl.querySelector(".s1w-filter-row");
       if (filterRow) filterRow.innerHTML = renderFilterBarHtml(state);
       const listScroll = rootEl.querySelector(".s1w-list-scroll");
@@ -7220,11 +7946,23 @@
       if (state.navTab !== "msg" || state.listFilter !== "all" || state.listLoading) return;
       const targetFid = String(state.listFid || state.activeFid || "");
       if (!targetFid || state.pollConfig.boardSec <= 0) return;
+      if (isGroupFid(targetFid) && state.boardGroups.viewMode === GROUP_VIEW_ENTRIES) return;
 
       pollingBoard = true;
       const sinceTs = state.lastBoardCheckTs || Math.floor(Date.now() / 1000) - state.pollConfig.boardSec;
+      const target = listTargetFids(targetFid);
+      const allowedFids = new Set(target.fids.map(String));
       try {
-        const newCount = await api.checkForumNew(targetFid, sinceTs);
+        let newCount;
+        if (target.group) {
+          // 分组模式：任一板块有新帖即触发刷新。
+          const checks = await Promise.all(
+            target.fids.map((oneFid) => api.checkForumNew(oneFid, sinceTs).catch(() => 0))
+          );
+          newCount = checks.reduce((sum, n) => sum + (Number(n) || 0), 0);
+        } else {
+          newCount = await api.checkForumNew(targetFid, sinceTs);
+        }
         state.lastBoardCheckTs = Math.floor(Date.now() / 1000);
         if (!newCount || String(state.listFid || state.activeFid || "") !== targetFid || state.navTab !== "msg") return;
 
@@ -7237,23 +7975,38 @@
         }
         const prevByTid = new Map(state.listItems.map((x) => [String(x.tid), x]));
 
-        const res = await api.getForumDisplay(targetFid, {
-          page: 1,
-          typeid: state.activeTypeId || "",
-          force: true
-        });
-        if (String(state.listFid || state.activeFid || "") !== targetFid || state.navTab !== "msg" || res.errorMessage) return;
+        let freshThreads = [];
+        if (target.group) {
+          const opts = { page: 1, force: true };
+          if (state.listFilter === "latest") opts.orderby = "dateline";
+          if (state.listFilter === "digest") opts.filter = "digest";
+          const results = await Promise.all(
+            target.fids.map((oneFid) => api.getForumDisplay(oneFid, opts).catch(() => null))
+          );
+          results.forEach((r, idx) => {
+            for (const t of (r?.threads || [])) freshThreads.push({ ...t, fid: String(t.fid || target.fids[idx]) });
+          });
+        } else {
+          const res = await api.getForumDisplay(targetFid, {
+            page: 1,
+            typeid: state.activeTypeId || "",
+            force: true
+          });
+          if (res.errorMessage) return;
+          freshThreads = res.threads || [];
+        }
+        if (String(state.listFid || state.activeFid || "") !== targetFid || state.navTab !== "msg") return;
 
         const seen = new Set();
-        const merged = [...res.threads, ...state.listItems].filter((x) => {
+        const merged = [...freshThreads, ...state.listItems].filter((x) => {
           if (!x?.tid || seen.has(x.tid)) return false;
-          if (x.fid && String(x.fid) !== targetFid) return false;
+          if (x.fid && !allowedFids.has(String(x.fid))) return false;
           seen.add(x.tid);
           return true;
         });
         const risenTids = new Set();
-        for (const item of res.threads) {
-          if (item.fid && String(item.fid) !== targetFid) continue;
+        for (const item of freshThreads) {
+          if (item.fid && !allowedFids.has(String(item.fid))) continue;
           const prev = prevByTid.get(String(item.tid));
           if (!prev || Number(item.replies || 0) > Number(prev.replies || 0) || Number(item.lastpostTs || 0) > Number(prev.lastpostTs || 0)) {
             risenTids.add(String(item.tid));
@@ -7274,14 +8027,35 @@
       }
     }
 
+    /** 当前列表 fid → 真实板块 fid 列表（自定义分组会展开为多个板块）。 */
+    function listTargetFids(fid) {
+      const s = String(fid || "");
+      if (!isGroupFid(s)) return { group: null, fids: [s] };
+      const gid = groupIdFromFid(s);
+      const group = (state.boardGroups.groups || []).find((g) => String(g.id) === gid) || null;
+      if (!group) return { group: null, fids: [s] };
+      return { group, fids: expandGroupFids(group, state.boards).filter(Boolean) };
+    }
+
+    /** 需要一个真实板块 fid 时（上传/回复），避免把分组虚拟 fid 传给接口。 */
+    function concreteFid(fid) {
+      const s = String(fid || "");
+      if (!isGroupFid(s)) return s;
+      const t = listTargetFids(s);
+      return t.fids[0] || "";
+    }
+
     async function loadBoardList(fid, { append = false, force = false } = {}) {
+      setMobileDetail(false);
       const requestedFid = String(fid);
+      const target = listTargetFids(requestedFid);
       state.navTab = "msg";
       state.activeFid = requestedFid;
       state.listFid = requestedFid;
       writeStorage(STORAGE_KEYS.lastFid, state.listFid);
       const boardMeta = state.boards.find((b) => String(b.fid) === state.listFid);
-      if (boardMeta) state.activeBoardName = boardMeta.name;
+      if (target.group) state.activeBoardName = target.group.name;
+      else if (boardMeta) state.activeBoardName = boardMeta.name;
       if (!append) {
         state.listPage = 1;
         state.listItems = [];
@@ -7291,6 +8065,28 @@
       state.listError = null;
       renderListOnly({ preserveScroll: append });
 
+      // 入口模式：分组只展示各板块入口，点击入口再进入对应板块。
+      if (target.group && state.boardGroups.viewMode === GROUP_VIEW_ENTRIES) {
+        const fids = target.fids.length ? target.fids : [requestedFid];
+        const entries = fids.map((oneFid) => {
+          const bm = state.boards.find((b) => String(b.fid) === String(oneFid));
+          return {
+            isBoardEntry: true,
+            entryFid: String(oneFid),
+            entryName: bm?.name || `板块 ${oneFid}`,
+            todayposts: Number(bm?.todayposts || 0),
+            description: bm?.description || ""
+          };
+        });
+        state.listItems = entries;
+        state.hasMoreList = false;
+        state.threadtypes = [];
+        state.listLoading = false;
+        state.listError = null;
+        renderListOnly();
+        return;
+      }
+
       try {
         let res;
         if (state.listFilter === "hot") {
@@ -7299,15 +8095,44 @@
           state.activeBoardName = "全站热门";
         } else {
           const opts = { page: state.listPage, force };
-          if (state.activeTypeId) opts.typeid = state.activeTypeId;
+          if (!target.group && state.activeTypeId) opts.typeid = state.activeTypeId;
           if (state.listFilter === "latest") opts.orderby = "dateline";
           if (state.listFilter === "digest") opts.filter = "digest";
-          res = await api.getForumDisplay(requestedFid, opts);
-          if (state.navTab !== "msg" || state.listFid !== requestedFid) return;
-          if (res.forumName) state.activeBoardName = res.forumName;
+          if (!target.group) {
+            res = await api.getForumDisplay(requestedFid, opts);
+            if (state.navTab !== "msg" || state.listFid !== requestedFid) return;
+            if (res.forumName) state.activeBoardName = res.forumName;
+          } else {
+            // 自定义分组：并发抓取所有板块同一页，再合并去重、按最后回复排序。
+            const fids = target.fids.length ? target.fids : [requestedFid];
+            const results = await Promise.all(
+              fids.map((oneFid) => api.getForumDisplay(oneFid, opts).then((r) => ({ ok: true, r })).catch((err) => ({ ok: false, err })))
+            );
+            if (state.navTab !== "msg" || state.listFid !== requestedFid) return;
+            const threads = [];
+            let tpp = 50;
+            const errors = [];
+            results.forEach((entry, idx) => {
+              if (!entry.ok || !entry.r) {
+                errors.push(`板块 ${fids[idx]}: ${entry.err?.message || "加载失败"}`);
+                return;
+              }
+              tpp = Math.min(tpp, Number(entry.r.tpp) || 50);
+              for (const t of (entry.r.threads || [])) {
+                threads.push({ ...t, fid: String(t.fid || fids[idx]) });
+              }
+            });
+            res = {
+              threads,
+              tpp,
+              formhash: results.find((e) => e.ok && e.r?.formhash)?.r?.formhash || "",
+              errorMessage: errors.length && !threads.length ? errors.join("；") : null
+            };
+            if (errors.length && threads.length) showToast(`部分板块加载失败：${errors.length} 个`);
+          }
         }
         if (res.formhash && !state.user.formhash) state.user.formhash = res.formhash;
-        state.threadtypes = res.threadtypes || [];
+        state.threadtypes = target.group ? [] : (res.threadtypes || []);
         if (res.errorMessage) {
           state.listError = res.errorMessage;
           state.hasMoreList = false;
@@ -7336,6 +8161,7 @@
     }
 
     async function loadSpecialTab(tab) {
+      setMobileDetail(false);
       state.navTab = tab;
       state.drawerOpen = false;
       state.listError = null;
@@ -7438,7 +8264,7 @@
         }
         if (changed) renderChatOnly({ preserveScroll: true });
         else if (pagerChanged) syncThreadPager();
-      }).catch(() => {});
+      }).catch(() => { });
     }
 
     function prefetchAdjacentPages(tid) {
@@ -7447,10 +8273,10 @@
       const totalPages = Math.max(1, Number(state.activeThread.totalPages || 1));
       const authorid = state.filterAuthorId || "";
       if (state.loadedMinPage > 1) {
-        api.getViewThread(t, { page: state.loadedMinPage - 1, authorid }).catch(() => {});
+        api.getViewThread(t, { page: state.loadedMinPage - 1, authorid }).catch(() => { });
       }
       if (state.loadedMaxPage < totalPages) {
-        api.getViewThread(t, { page: state.loadedMaxPage + 1, authorid }).catch(() => {});
+        api.getViewThread(t, { page: state.loadedMaxPage + 1, authorid }).catch(() => { });
       }
     }
 
@@ -7522,6 +8348,7 @@
 
     async function loadThread(tid, page = 1, { pushUrl = true, force = false, highlightPid = "", restorePid = "", highlightFloor = 0, scrollToBottom = false } = {}) {
       if (!tid) return;
+      setMobileDetail(true);
       if (state.activeTid && !state.chatLoading) {
         captureReadingProgress();
       }
@@ -7541,6 +8368,10 @@
       state.chatAppending = false;
       state.pendingNewRepliesCount = 0;
       state.quoteReply = null;
+      if (state.editTarget && String(state.editTarget.tid) !== String(nextTid)) {
+        state.editTarget = null;
+        clearComposerInput();
+      }
       state.chatLoading = true;
       state.chatError = null;
       renderChatOnly();
@@ -7618,7 +8449,7 @@
           if (totalPages > 1 && state.threadPage < totalPages && !state.filterAuthorId) {
             setTimeout(() => {
               if (state.activeTid === nextTid) {
-                api.getViewThread(nextTid, { page: totalPages }).catch(() => {});
+                api.getViewThread(nextTid, { page: totalPages }).catch(() => { });
               }
             }, 150);
           }
@@ -8260,9 +9091,26 @@
              </select>
            </div>`
         : "";
+      const listTarget = listTargetFids(state.listFid || state.activeFid);
+      const isAggregated = Boolean(listTarget.group);
+      const boardNameById = (fid) => state.boards.find((b) => String(b.fid) === String(fid))?.name || `板块 ${fid}`;
+      const postFidOptions = isAggregated
+        ? (listTarget.fids.length
+          ? listTarget.fids
+          : state.boards.map((b) => String(b.fid)))
+        : [String(state.listFid || state.activeFid)];
+      const boardPickHtml = isAggregated
+        ? `<div>
+             <label class="s1w-field-label">发布到板块（当前为聚合分组，请选择具体板块）</label>
+             <select class="s1w-select s1w-nt-board">
+               ${postFidOptions.map((fid) => `<option value="${escapeHtml(fid)}">${escapeHtml(boardNameById(fid))}</option>`).join("")}
+             </select>
+           </div>`
+        : "";
       const modal = openModal(
         `发新帖 · ${state.activeBoardName}`,
         `
+          ${boardPickHtml}
           ${typeSelectHtml}
           <div>
             <label class="s1w-field-label">标题</label>
@@ -8285,7 +9133,8 @@
           return;
         }
         try {
-          const targetFid = state.listFid || state.activeFid;
+          const pickedFid = modal.querySelector(".s1w-nt-board")?.value;
+          const targetFid = isAggregated ? (pickedFid || postFidOptions[0]) : (state.listFid || state.activeFid);
           const res = await api.createThread({
             fid: targetFid,
             subject,
@@ -8300,7 +9149,7 @@
           showToast("发表成功");
           closeModal();
           if (res.tid) await loadThread(res.tid, 1, { force: true });
-          await loadBoardList(targetFid, { force: true });
+          await loadBoardList(state.listFid || state.activeFid, { force: true });
         } catch (err) {
           showToast(`发帖失败: ${err.message}`);
         }
@@ -8361,8 +9210,8 @@
             <input type="range" class="s1w-font-scale-range" min="80" max="200" step="5" value="${startPct}" style="width:100%;" />
             <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;">
               ${[["小", 90], ["标准", 100], ["大", 115], ["特大", 130], ["超大", 150]]
-                .map(([label, pct]) => `<button type="button" class="s1w-btn-secondary s1w-font-preset" data-pct="${pct}" style="height:24px;padding:0 10px;">${label}</button>`)
-                .join("")}
+          .map(([label, pct]) => `<button type="button" class="s1w-btn-secondary s1w-font-preset" data-pct="${pct}" style="height:24px;padding:0 10px;">${label}</button>`)
+          .join("")}
             </div>
           </div>
           <div style="margin-top:16px;padding:10px 12px;border:1px dashed var(--wc-border-strong);border-radius:6px;">
@@ -8588,6 +9437,527 @@
       });
     }
 
+    function openBoardGroupsModal(initialEditId = "") {
+      const boardById = new Map(state.boards.map((b) => [String(b.fid), b]));
+      let draft = JSON.parse(JSON.stringify(state.boardGroups));
+      draft.groups = Array.isArray(draft.groups) ? draft.groups : [];
+
+      const groupOptionsHtml = () =>
+        draft.groups.map((g) => `<option value="${escapeHtml(g.id)}" ${g.id === draft.activeId ? "selected" : ""}>${escapeHtml(g.name)}${g.builtin ? "（内置）" : ""}</option>`).join("");
+
+      const boardChecklistHtml = (groupId) => {
+        const group = draft.groups.find((g) => String(g.id) === String(groupId));
+        const selected = new Set((group?.fids || []).map(String));
+        const cats = (state.categories || []).filter((c) => (c.boards || []).length);
+        const catHtml = cats.map((cat) => {
+          const rows = (cat.boards || []).map((b) => {
+            const fid = String(b.fid);
+            return `<label class="s1w-bg-board"><input type="checkbox" data-bg-fid="${escapeHtml(fid)}" ${selected.has(fid) ? "checked" : ""} /><span>${escapeHtml(b.name)}</span><span class="s1w-bg-board-fid">${escapeHtml(fid)}</span></label>`;
+          }).join("");
+          return `<div class="s1w-bg-cat">${escapeHtml(cat.name)}</div><div class="s1w-bg-boards">${rows}</div>`;
+        }).join("");
+        const allChecked = selected.has("*") ? "checked" : "";
+        return `<label class="s1w-bg-board s1w-bg-board-all"><input type="checkbox" data-bg-fid="*" ${allChecked} /><span>全部板块（动态包含所有板块）</span><span class="s1w-bg-board-fid">*</span></label>${catHtml}`;
+      };
+
+      const openEditor = (editId) => {
+        const isNew = editId === "__new__";
+        const group = isNew
+          ? { id: `g${Date.now().toString(36)}`, name: "新分组", fids: [], builtin: false }
+          : draft.groups.find((g) => String(g.id) === String(editId));
+        if (!group) return;
+        const canDelete = !group.builtin && draft.groups.length > 1;
+        const modal = openModal(
+          isNew ? "新建自定义板块分组" : "编辑自定义板块分组",
+          `
+            <div>
+              <label class="s1w-field-label">分组名称</label>
+              <input type="text" class="s1w-input s1w-bg-name" value="${escapeHtml(group.name)}" maxlength="24" placeholder="例如：我常逛的板块" />
+            </div>
+            <div style="margin-top:14px;">
+              <label class="s1w-field-label">选择要聚合到消息列表的板块（可多选）</label>
+              <div class="s1w-bg-board-list">${boardChecklistHtml(group.id)}</div>
+            </div>
+            <div class="s1w-bg-hint">勾选后保存到本地。入口模式下列出这些板块供点选；合并模式下按“最后回复时间”把这些板块的主题合并显示（置顶主题优先）。模式可在上一级设置中切换。</div>
+          `,
+          `${canDelete ? `<button type="button" class="s1w-btn-secondary s1w-bg-del">删除分组</button>` : ""}
+           <button type="button" class="s1w-btn-secondary" data-modal-close="1">取消</button>
+           <button type="button" class="s1w-btn-primary s1w-bg-save">保存</button>`
+        );
+        if (!modal) return;
+
+        const collect = () => {
+          group.name = modal.querySelector(".s1w-bg-name").value.trim() || "自定义板块";
+          group.fids = Array.from(modal.querySelectorAll('input[data-bg-fid]:checked')).map((el) => el.getAttribute("data-bg-fid"));
+        };
+
+        modal.querySelectorAll('input[data-bg-fid]').forEach((cb) => {
+          cb.addEventListener("change", () => {
+            if (cb.getAttribute("data-bg-fid") === "*" && cb.checked) {
+              modal.querySelectorAll('input[data-bg-fid]:not([data-bg-fid="*"])').forEach((el) => { el.checked = false; });
+            } else if (cb.getAttribute("data-bg-fid") !== "*" && cb.checked) {
+              const star = modal.querySelector('input[data-bg-fid="*"]');
+              if (star) star.checked = false;
+            }
+          });
+        });
+
+        const delBtn = modal.querySelector(".s1w-bg-del");
+        if (delBtn) {
+          delBtn.addEventListener("click", () => {
+            draft.groups = draft.groups.filter((g) => String(g.id) !== String(group.id));
+            if (draft.activeId === group.id) draft.activeId = draft.groups[0]?.id || BUILTIN_ALL_GROUP_ID;
+            state.boardGroups = saveBoardGroups(draft);
+            closeModal();
+            renderAllPanels();
+            openBoardGroupsModal();
+            showToast("分组已删除");
+          });
+        }
+
+        modal.querySelector(".s1w-bg-save").addEventListener("click", () => {
+          collect();
+          const exists = draft.groups.some((g) => String(g.id) === String(group.id));
+          if (!exists) draft.groups.push(group);
+          draft.activeId = group.id;
+          state.boardGroups = saveBoardGroups(draft);
+          closeModal();
+          renderAllPanels();
+          openBoardGroupsModal();
+          loadBoardList(makeGroupFid(group.id));
+          showToast(`已保存「${group.name}」，消息列表正在显示 ${group.fids.length ? group.fids.length + " 个来源" : "该分组"}`);
+        });
+      };
+
+      const openQuickBoardsEditor = () => {
+        closeModal();
+        const byFid = new Map((state.boards || []).map((b) => [String(b.fid), b]));
+        let draft = normalizeQuickBoards(state.quickBoards).map((x) => ({ fid: String(x.fid), name: String(x.name || "") }));
+        let orderEl = null;
+        let checksEl = null;
+        let statusEl = null;
+        let previewEl = null;
+        let selected = 0;
+
+        const labelOf = (entry) => {
+          const board = byFid.get(entry.fid);
+          return entry.name || (board ? board.name : entry.fid);
+        };
+        const persist = () => {
+          state.quickBoards = saveQuickBoards(draft);
+        };
+        const refreshHeader = () => {
+          const q = rootEl?.querySelector("[data-quick-boards]");
+          if (q) q.innerHTML = renderQuickBoardsHtml(state);
+        };
+        const setStatus = (text) => {
+          if (statusEl) statusEl.textContent = text;
+        };
+        const renderPreview = () => {
+          if (!previewEl) return;
+          previewEl.textContent = draft.length ? draft.map((x) => labelOf(x)).join("  /  ") : "（空）";
+        };
+        const syncChecks = () => {
+          const picked = new Set(draft.map((x) => x.fid));
+          if (!checksEl) return;
+          checksEl.querySelectorAll("input[data-qb-fid]").forEach((cb) => {
+            cb.checked = picked.has(cb.getAttribute("data-qb-fid"));
+          });
+        };
+        const rowHtml = (entry, i) => {
+          const board = byFid.get(entry.fid);
+          const defaultName = board ? board.name : entry.fid;
+          return `<div class="s1w-qb-row${i === selected ? " is-sel" : ""}" data-qb-index="${i}" tabindex="0">
+            <span class="s1w-qb-row-no">${i + 1}</span>
+            <span class="s1w-qb-row-name">${escapeHtml(labelOf(entry))}</span>
+            <input type="text" class="s1w-input s1w-qb-alias" value="${escapeHtml(entry.name)}" maxlength="12" placeholder="短名：${escapeHtml(defaultName)}" title="写一个短名字（如 游戏 ），留空则用原名" oninput="if(!event.__s1wqbd){event.__s1wqbd=1;window.__S1WQB.alias(${i}, this.value)}" />
+            <button type="button" class="s1w-qb-move" title="上移（也可按键盘 ↑）" data-qb-act="up" data-qb-index="${i}" onclick="if(!event.__s1wqbd){event.__s1wqbd=1;window.__S1WQB.move(${i},-1)}">↑</button>
+            <button type="button" class="s1w-qb-move" title="下移（也可按键盘 ↓）" data-qb-act="down" data-qb-index="${i}" onclick="if(!event.__s1wqbd){event.__s1wqbd=1;window.__S1WQB.move(${i},1)}">↓</button>
+            <button type="button" class="s1w-qb-move s1w-qb-remove" title="删除这一项" data-qb-act="rm" data-qb-index="${i}" onclick="if(!event.__s1wqbd){event.__s1wqbd=1;window.__S1WQB.remove(${i})}">删</button>
+          </div>`;
+        };
+        const render = () => {
+          if (!orderEl) return;
+          orderEl.innerHTML = draft.length
+            ? draft.map((entry, i) => rowHtml(entry, i)).join("")
+            : `<div class="s1w-bg-hint" style="margin:0;">还没有板块，请在下方勾选。</div>`;
+          syncChecks();
+          renderPreview();
+        };
+        const markSelected = () => {
+          if (!orderEl) return;
+          orderEl.querySelectorAll(".s1w-qb-row").forEach((r, idx) => {
+            r.classList.toggle("is-sel", idx === selected);
+          });
+        };
+
+        const api = {
+          select(i) {
+            selected = Math.max(0, Math.min(draft.length - 1, Number(i) || 0));
+            markSelected();
+          },
+          move(i, delta) {
+            if (!draft.length) return;
+            const j = i + delta;
+            if (i < 0 || i >= draft.length) return;
+            if (j < 0) { setStatus("已经是第一项了"); return; }
+            if (j >= draft.length) { setStatus("已经是最后一项了"); return; }
+            const tmp = draft[i];
+            draft[i] = draft[j];
+            draft[j] = tmp;
+            selected = j;
+            persist();
+            refreshHeader();
+            render();
+            setStatus(`「${labelOf(draft[j])}」已从第 ${i + 1} 位移到第 ${j + 1} 位`);
+          },
+          remove(i) {
+            if (i < 0 || i >= draft.length) return;
+            const name = labelOf(draft[i]);
+            draft.splice(i, 1);
+            if (selected >= draft.length) selected = Math.max(0, draft.length - 1);
+            persist();
+            refreshHeader();
+            render();
+            setStatus(`已删除「${name}」，剩 ${draft.length} 个`);
+          },
+          alias(i, value) {
+            if (!draft[i]) return;
+            draft[i].name = String(value == null ? "" : value).trim().slice(0, 12);
+            const row = orderEl ? orderEl.querySelectorAll(".s1w-qb-row")[i] : null;
+            const nameEl = row?.querySelector(".s1w-qb-row-name");
+            if (nameEl) nameEl.textContent = labelOf(draft[i]);
+            persist();
+            refreshHeader();
+            renderPreview();
+          },
+          toggle(fid, checked) {
+            const f = String(fid || "");
+            if (!f) return;
+            if (checked) {
+              if (draft.some((x) => x.fid === f)) return;
+              if (draft.length >= 20) {
+                setStatus("最多 20 个板块");
+                syncChecks();
+                return;
+              }
+              draft.push({ fid: f, name: "" });
+            } else {
+              draft = draft.filter((x) => x.fid !== f);
+              if (selected >= draft.length) selected = Math.max(0, draft.length - 1);
+            }
+            persist();
+            refreshHeader();
+            render();
+            setStatus(checked ? `已加入「${labelOf({ fid: f }) || f}」` : "已从标题栏移除");
+          }
+        };
+        window.__S1WQB = api;
+
+        // 第二通道：document 捕获阶段委托。捕获在 document 上执行，早于任何
+        // stopPropagation，且不受弹窗内 DOM 重绘影响；与内联事件用 __s1wqbd 去重。
+        if (typeof window.__S1WQB_CLEANUP__ === "function") {
+          try { window.__S1WQB_CLEANUP__(); } catch { }
+        }
+        const rowOf = (t) => (t && t.closest ? t.closest(".s1w-qb-row") : null);
+        const onCapClick = (e) => {
+          if (e.__s1wqbd) return;
+          const t = e.target;
+          const btn = t && t.closest ? t.closest("[data-qb-act]") : null;
+          if (btn && btn.closest(".s1w-modal")) {
+            e.__s1wqbd = 1;
+            const i = Number(btn.getAttribute("data-qb-index"));
+            const act = btn.getAttribute("data-qb-act");
+            if (act === "up") api.move(i, -1);
+            else if (act === "down") api.move(i, 1);
+            else if (act === "rm") api.remove(i);
+            return;
+          }
+          const row = rowOf(t);
+          if (row && row.closest(".s1w-modal")) {
+            api.select(Number(row.getAttribute("data-qb-index")));
+          }
+        };
+        // 键盘：弹窗内 ↑ ↓ 直接移动（焦点在输入框里也生效，避免方向键把页面滚走）
+        const onCapKey = (e) => {
+          if (e.key !== "ArrowUp" && e.key !== "ArrowDown" && e.key !== "Delete") return;
+          const t = e.target;
+          if (!t || !t.closest || !t.closest(".s1w-modal")) return;
+          if (!orderEl) return;
+          // 输入框内按 Delete 是删字符，交给浏览器
+          if (e.key === "Delete" && t.classList && t.classList.contains("s1w-qb-alias")) return;
+          const row = rowOf(t);
+          const idx = row ? Number(row.getAttribute("data-qb-index")) : selected;
+          e.preventDefault();
+          e.stopPropagation();
+          if (e.key === "Delete") api.remove(idx);
+          else api.move(idx, e.key === "ArrowUp" ? -1 : 1);
+        };
+        const onCapInput = (e) => {
+          if (e.__s1wqbd) return;
+          const t = e.target;
+          const inp = t && t.closest ? t.closest(".s1w-qb-alias") : null;
+          if (!inp) return;
+          const row = inp.closest(".s1w-qb-row");
+          if (!row) return;
+          e.__s1wqbd = 1;
+          api.alias(Number(row.getAttribute("data-qb-index")), inp.value);
+        };
+        const onCapChange = (e) => {
+          if (e.__s1wqbd) return;
+          const t = e.target;
+          if (!t || t.type !== "checkbox") return;
+          const fid = t.getAttribute ? t.getAttribute("data-qb-fid") : "";
+          if (!fid || !t.closest(".s1w-modal")) return;
+          e.__s1wqbd = 1;
+          api.toggle(fid, t.checked);
+        };
+        // 拖拽排序：按住行上下拖，经过哪行就和哪行换位
+        let dragState = null;
+        const onPtrDown = (e) => {
+          const row = rowOf(e.target);
+          if (!row || !row.closest(".s1w-modal")) return;
+          if (e.target.closest("input, button")) return;
+          dragState = { from: Number(row.getAttribute("data-qb-index")), startY: e.clientY, startX: e.clientX, moved: false };
+        };
+        const onPtrMove = (e) => {
+          if (!dragState) return;
+          if (!dragState.moved) {
+            if (Math.abs(e.clientY - dragState.startY) < 5 && Math.abs(e.clientX - dragState.startX) < 5) return;
+            dragState.moved = true;
+            setStatus("拖动中…松手完成排序");
+          }
+          e.preventDefault();
+          if (!orderEl) return;
+          const el = document.elementFromPoint ? document.elementFromPoint(e.clientX, e.clientY) : null;
+          const overRow = el && el.closest ? el.closest(".s1w-qb-row") : null;
+          if (!overRow) return;
+          const from = dragState.from;
+          const to = Number(overRow.getAttribute("data-qb-index"));
+          if (Number.isNaN(to) || from === to || !draft[from] || !draft[to]) return;
+          const tmp = draft[from];
+          draft[from] = draft[to];
+          draft[to] = tmp;
+          dragState.from = to;
+          selected = to;
+          persist();
+          refreshHeader();
+          render();
+          setStatus(`已拖到第 ${to + 1} 位`);
+        };
+        const onPtrUp = () => {
+          if (!dragState) return;
+          const moved = dragState.moved;
+          dragState = null;
+          if (moved) setStatus("排序已保存");
+        };
+
+        document.addEventListener("click", onCapClick, true);
+        document.addEventListener("input", onCapInput, true);
+        document.addEventListener("change", onCapChange, true);
+        document.addEventListener("keydown", onCapKey, true);
+        document.addEventListener("pointerdown", onPtrDown, true);
+        document.addEventListener("pointermove", onPtrMove, true);
+        document.addEventListener("pointerup", onPtrUp, true);
+        document.addEventListener("pointercancel", onPtrUp, true);
+        window.__S1WQB_CLEANUP__ = () => {
+          document.removeEventListener("click", onCapClick, true);
+          document.removeEventListener("input", onCapInput, true);
+          document.removeEventListener("change", onCapChange, true);
+          document.removeEventListener("keydown", onCapKey, true);
+          document.removeEventListener("pointerdown", onPtrDown, true);
+          document.removeEventListener("pointermove", onPtrMove, true);
+          document.removeEventListener("pointerup", onPtrUp, true);
+          document.removeEventListener("pointercancel", onPtrUp, true);
+        };
+
+        const checksHtml = (state.categories || [])
+          .filter((c) => (c.boards || []).length)
+          .map((cat) => `<div class="s1w-bg-cat">${escapeHtml(cat.name)}</div><div class="s1w-bg-boards">${(cat.boards || []).map((b) => {
+            const fid = String(b.fid);
+            return `<label class="s1w-bg-board"><input type="checkbox" data-qb-fid="${escapeHtml(fid)}" onchange="if(!event.__s1wqbd){event.__s1wqbd=1;window.__S1WQB.toggle('${escapeHtml(fid)}', this.checked)}" /><span>${escapeHtml(b.name)}</span><span class="s1w-bg-board-fid">${escapeHtml(fid)}</span></label>`;
+          }).join("")}</div>`)
+          .join("");
+
+        openModal(
+          "标题栏快捷板块 · v0.2.24",
+          `
+            <div class="s1w-bg-hint" style="margin-top:0;">【v0.2.24】拖动行、按 ↑ ↓ 或点行尾 ↑ ↓ 都能排序；输入框写短名（如「游戏」）；点「删」移除。改动即时保存。</div>
+            <div class="s1w-qb-preview-wrap">
+              <span class="s1w-qb-preview-label">标题栏效果</span>
+              <span class="s1w-qb-preview"></span>
+            </div>
+            <div class="s1w-qb-order"></div>
+            <div class="s1w-qb-status">就绪</div>
+            <details class="s1w-qb-check">
+              <summary>勾选 / 取消板块</summary>
+              <div class="s1w-bg-board-list">${checksHtml}</div>
+            </details>
+          `,
+          `<button type="button" class="s1w-btn-primary" data-modal-close="1">完成</button>`
+        );
+
+        const modalEl = rootEl?.querySelector(".s1w-modal-host .s1w-modal");
+        orderEl = modalEl?.querySelector(".s1w-qb-order") || null;
+        checksEl = modalEl?.querySelector(".s1w-bg-board-list") || null;
+        previewEl = modalEl?.querySelector(".s1w-qb-preview") || null;
+        statusEl = modalEl?.querySelector(".s1w-qb-status") || null;
+        render();
+        if (statusEl) statusEl.textContent = "就绪 · 拖动行、按 ↑ ↓ 或点按钮都能排序";
+      };
+
+      const modeIsEntries = draft.viewMode === GROUP_VIEW_ENTRIES;
+      const quickChipsHtml = (() => {
+        const boardMap = new Map((state.boards || []).map((b) => [String(b.fid), b]));
+        const chips = readQuickBoards().map((q) => {
+          const b = boardMap.get(String(q.fid));
+          return `<span class="s1w-qb-mini-chip">${escapeHtml(q.name || (b ? b.name : q.fid))}</span>`;
+        });
+        return chips.length ? chips.join("") : `<span class="s1w-qb-mini-empty">还没有配置快捷入口</span>`;
+      })();
+      const groupRowsHtml = draft.groups.map((g) => `<div class="s1w-bg-group-row"><button type="button" class="s1w-bg-group ${g.id === draft.activeId ? "active" : ""}" data-bg-group="${escapeHtml(g.id)}"><span>${escapeHtml(g.name)}</span><span class="s1w-bg-group-meta">${g.fids.includes("*") ? "全部板块" : `${g.fids.length} 个板块`}</span></button>${g.builtin ? "" : `<button type="button" class="s1w-bg-group-del" data-bg-del="${escapeHtml(g.id)}" title="删除分组「${escapeHtml(g.name)}」" aria-label="删除分组">×</button>`}</div>`).join("");
+      const listModal = openModal(
+        "自定义板块",
+        `<div class="s1w-bg-hint" style="margin-top:0;">先选消息列表的显示方式，下面的设置随之切换，两套互不影响。</div>
+         <div style="margin-top:12px;">
+           <label class="s1w-field-label">显示方式</label>
+           <div class="s1w-bg-mode-switch">
+             <button type="button" class="s1w-bg-mode ${modeIsEntries ? "active" : ""}" data-bg-mode="${GROUP_VIEW_ENTRIES}">
+               <strong>板块入口</strong><span>只列出各板块，点进去看该板块主题</span>
+             </button>
+             <button type="button" class="s1w-bg-mode ${modeIsEntries ? "" : "active"}" data-bg-mode="${GROUP_VIEW_AGGREGATE}">
+               <strong>合并显示</strong><span>把分组内所有板块的主题合并到一个列表</span>
+             </button>
+           </div>
+         </div>
+         <div class="s1w-bg-panel" data-bg-panel="${GROUP_VIEW_ENTRIES}"${modeIsEntries ? "" : " hidden"}>
+           <div class="s1w-qb-mini">
+             <div class="s1w-qb-mini-head">
+               <span class="s1w-qb-mini-title">标题栏板块</span>
+               <span class="s1w-qb-mini-meta">列表标题旁的黑字入口</span>
+             </div>
+             <div class="s1w-qb-mini-chips">${quickChipsHtml}</div>
+             <button type="button" class="s1w-btn-secondary s1w-qb-edit">编辑标题栏板块</button>
+           </div>
+           <p class="s1w-bg-hint" style="margin:0;">入口来源：全部板块。消息列表只列出板块，点哪个进哪个。</p>
+         </div>
+         <div class="s1w-bg-panel" data-bg-panel="${GROUP_VIEW_AGGREGATE}"${modeIsEntries ? " hidden" : ""}>
+           <label class="s1w-field-label">合并的分组</label>
+           <div class="s1w-bg-group-list">${groupRowsHtml}</div>
+           <p class="s1w-bg-hint" style="margin:0;">自建分组右侧带 ×（点两下才删）；全部板块 / 主论坛 / 热门新区为内置，不可删。</p>
+         </div>`,
+        `<button type="button" class="s1w-btn-secondary s1w-bg-new"${modeIsEntries ? " hidden" : ""}>新建分组</button>
+         <button type="button" class="s1w-btn-secondary s1w-bg-edit-current"${modeIsEntries ? " hidden" : ""}>编辑当前分组</button>
+         <button type="button" class="s1w-btn-primary" data-modal-close="1">完成</button>`
+      );
+      if (!listModal) return;
+
+      const syncModePanels = () => {
+        const isEntries = draft.viewMode === GROUP_VIEW_ENTRIES;
+        listModal.querySelectorAll("[data-bg-panel]").forEach((panel) => {
+          panel.hidden = panel.getAttribute("data-bg-panel") !== (isEntries ? GROUP_VIEW_ENTRIES : GROUP_VIEW_AGGREGATE);
+        });
+        listModal.querySelectorAll(".s1w-bg-new, .s1w-bg-edit-current").forEach((btn) => {
+          btn.hidden = isEntries;
+        });
+        listModal.querySelectorAll("[data-bg-mode]").forEach((btn) => {
+          btn.classList.toggle("active", btn.getAttribute("data-bg-mode") === draft.viewMode);
+        });
+      };
+      syncModePanels();
+
+      listModal.querySelector(".s1w-qb-edit").addEventListener("click", () => {
+        closeModal();
+        openQuickBoardsEditor();
+      });
+
+      listModal.querySelectorAll("[data-bg-mode]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const next = btn.getAttribute("data-bg-mode");
+          if (next === draft.viewMode) return;
+          draft.viewMode = next;
+          state.boardGroups = saveBoardGroups(draft);
+          syncModePanels();
+          const nextFid = next === GROUP_VIEW_ENTRIES ? makeGroupFid(BUILTIN_ALL_GROUP_ID) : makeGroupFid(draft.activeId);
+          loadBoardList(nextFid);
+          renderAllPanels();
+          showToast(next === GROUP_VIEW_ENTRIES ? "已切换为板块入口（全部板块）" : "已切换为合并显示");
+        });
+      });
+
+      listModal.querySelectorAll("[data-bg-group]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          if (draft.viewMode !== GROUP_VIEW_AGGREGATE) return;
+          const gid = btn.getAttribute("data-bg-group");
+          draft.activeId = gid;
+          state.boardGroups = saveBoardGroups(draft);
+          listModal.querySelectorAll("[data-bg-group]").forEach((b) => b.classList.toggle("active", b.getAttribute("data-bg-group") === gid));
+          loadBoardList(makeGroupFid(gid));
+          renderAllPanels();
+        });
+      });
+      let pendingDeleteId = "";
+      let pendingDeleteBtn = null;
+      let pendingDeleteTimer = null;
+      const resetPendingDelete = () => {
+        if (pendingDeleteBtn && pendingDeleteBtn.isConnected) {
+          const g = draft.groups.find((x) => String(x.id) === String(pendingDeleteBtn.getAttribute("data-bg-del")));
+          pendingDeleteBtn.textContent = "×";
+          pendingDeleteBtn.setAttribute("title", `删除分组「${g?.name || ""}」`);
+          pendingDeleteBtn.style.color = "";
+          pendingDeleteBtn.style.borderColor = "";
+        }
+        pendingDeleteId = "";
+        pendingDeleteBtn = null;
+        if (pendingDeleteTimer) clearTimeout(pendingDeleteTimer);
+        pendingDeleteTimer = null;
+      };
+      listModal.querySelectorAll("[data-bg-del]").forEach((btn) => {
+        btn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          const gid = btn.getAttribute("data-bg-del");
+          const group = draft.groups.find((g) => String(g.id) === String(gid));
+          if (!group || group.builtin) return;
+          if (pendingDeleteId !== gid) {
+            resetPendingDelete();
+            pendingDeleteId = gid;
+            pendingDeleteBtn = btn;
+            btn.textContent = "?";
+            btn.setAttribute("title", "再点一次确认删除");
+            btn.style.color = "var(--wc-danger)";
+            btn.style.borderColor = "var(--wc-danger)";
+            pendingDeleteTimer = setTimeout(resetPendingDelete, 3500);
+            return;
+          }
+          if (pendingDeleteTimer) clearTimeout(pendingDeleteTimer);
+          pendingDeleteTimer = null;
+          pendingDeleteId = "";
+          pendingDeleteBtn = null;
+          const wasActive = draft.activeId === gid;
+          draft.groups = draft.groups.filter((g) => String(g.id) !== String(gid));
+          if (wasActive) draft.activeId = draft.groups[0]?.id || BUILTIN_ALL_GROUP_ID;
+          state.boardGroups = saveBoardGroups(draft);
+          closeModal();
+          renderAllPanels();
+          if (wasActive) loadBoardList(makeGroupFid(draft.activeId));
+          openBoardGroupsModal();
+          showToast(`分组「${group.name}」已删除`);
+        });
+      });
+      listModal.querySelector(".s1w-bg-new").addEventListener("click", () => {
+        closeModal();
+        openEditor("__new__");
+      });
+      listModal.querySelector(".s1w-bg-edit-current").addEventListener("click", () => {
+        closeModal();
+        openEditor(initialEditId || draft.activeId);
+      });
+      if (initialEditId && draft.groups.some((g) => String(g.id) === String(initialEditId))) {
+        closeModal();
+        openEditor(initialEditId);
+      }
+    }
+
     async function refreshSessionAfterAuthChange() {
       state.selfProfile = null;
       try {
@@ -8667,7 +10037,7 @@
         btn.disabled = true;
         try {
           if (state.user.uid && state.user.uid !== "0") {
-            await api.webLogout(state.user.formhash).catch(() => {});
+            await api.webLogout(state.user.formhash).catch(() => { });
           }
           const res = await api.webLogin({ username, password, questionid, answer });
           if (!res.ok) {
@@ -8717,7 +10087,7 @@
       showToast(`正在切换到 ${target.username || target.loginName}…`);
       try {
         if (state.user.uid && state.user.uid !== "0") {
-          await api.webLogout(state.user.formhash).catch(() => {});
+          await api.webLogout(state.user.formhash).catch(() => { });
         }
         const res = await api.webLogin({
           username: target.loginName || target.username,
@@ -8762,7 +10132,7 @@
         showToast("请先登录后再上传附件");
         return;
       }
-      const fid = state.activeThread?.fid || state.activeFid;
+      const fid = state.activeThread?.fid || concreteFid(state.activeFid);
       const tid = state.activeThread?.tid || "";
       if (!fid) {
         showToast("未识别当前板块，无法上传");
@@ -9002,6 +10372,52 @@
       }
     }
 
+    /**
+     * Load one of the current user's own replies into the composer and switch the
+     * composer into edit mode. The original source is read from the forum's edit
+     * form rather than from the rendered HTML, so BBCode and quotes survive intact.
+     * @param pid - post id of the reply being edited.
+     * @param row - the rendered row, used for the floor label.
+     */
+    async function startEditPost(pid, row) {
+      if (!state.user.uid || state.user.uid === "0") {
+        location.href = "/2b/member.php?mod=logging&action=login";
+        return;
+      }
+      if (!state.activeThread || !pid) return;
+      const tid = state.activeThread.tid;
+      const ta = rootEl?.querySelector(".s1w-textarea");
+      if (!ta) return;
+      setComposerCollapsed(false); // 编辑已有回复需要看到输入框
+      const sendBtn = rootEl.querySelector('[data-action="send-reply"]');
+      if (sendBtn) sendBtn.disabled = true;
+      try {
+        const form = await api.getPostEditForm({ tid, pid });
+        state.quoteReply = null;
+        state.editTarget = {
+          pid: String(pid),
+          tid: String(tid),
+          floor: row?.getAttribute("data-floor") || "",
+          page: state.threadPage || 1
+        };
+        ta.value = form.message || "";
+        state.composerPreview = false;
+        renderComposerPreview();
+        updateComposerStatus();
+        ta.focus();
+        try {
+          ta.setSelectionRange(ta.value.length, ta.value.length);
+        } catch {
+          /* ignore selection errors */
+        }
+        showToast(`编辑 #${state.editTarget.floor}，改完点「确认」`);
+      } catch (err) {
+        state.editTarget = null;
+        updateComposerStatus();
+        showToast(`无法编辑该回帖: ${err.message}`);
+      }
+    }
+
     async function submitReply() {
       if (!state.user.uid || state.user.uid === "0") {
         location.href = "/2b/member.php?mod=logging&action=login";
@@ -9013,9 +10429,34 @@
 
       const sendBtn = rootEl.querySelector('[data-action="send-reply"]');
       if (sendBtn) sendBtn.disabled = true;
+
+      // Edit mode posts to action=edit instead of creating a new reply.
+      if (state.editTarget) {
+        const target = state.editTarget;
+        try {
+          const res = await api.submitPostEdit({ tid: target.tid, pid: target.pid, message: msg });
+          if (!res.ok) {
+            showToast(res.message ? `修改失败: ${res.message}` : "修改失败");
+            return;
+          }
+          ta.value = "";
+          state.editTarget = null;
+          state.composerPreview = false;
+          renderComposerPreview();
+          showToast("回帖已修改");
+          setComposerCollapsed(true);
+          await loadThread(target.tid, target.page || state.threadPage || 1, { pushUrl: false, force: true });
+        } catch (err) {
+          showToast(`修改失败: ${err.message}`);
+        } finally {
+          updateComposerStatus();
+        }
+        return;
+      }
+
       try {
         const res = await api.sendReply({
-          fid: state.activeThread.fid || state.activeFid,
+          fid: state.activeThread.fid || concreteFid(state.activeFid),
           tid: state.activeThread.tid,
           message: msg,
           formhash: state.user.formhash,
@@ -9033,6 +10474,7 @@
         renderAttachBar();
         renderComposerPreview();
         showToast("回复已发送");
+        setComposerCollapsed(true); // 发完把输入区收起来，回到阅读状态
         await loadThread(state.activeThread.tid, state.activeThread.totalPages || state.threadPage, {
           pushUrl: false,
           force: true
@@ -9087,7 +10529,73 @@
         rootEl.appendChild(menu);
       });
 
+      let quickBoardDrag = null;
+      let suppressQuickClick = false;
+      const quickBar = () => rootEl.querySelector(".s1w-quick-boards");
+
+      rootEl.addEventListener("wheel", (e) => {
+        const target = e.target.closest(".s1w-quick-boards");
+        if (!target) return;
+        if (target.scrollWidth <= target.clientWidth + 1) return;
+        const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+        if (!delta) return;
+        const atStart = target.scrollLeft <= 0;
+        const atEnd = target.scrollLeft + target.clientWidth >= target.scrollWidth - 1;
+        if ((delta < 0 && atStart) || (delta > 0 && atEnd)) return;
+        e.preventDefault();
+        target.scrollLeft += delta;
+      }, { passive: false });
+
+      rootEl.addEventListener("pointerdown", (e) => {
+        const bar = e.target.closest(".s1w-quick-boards");
+        if (!bar || bar.scrollWidth <= bar.clientWidth + 1 || e.button !== 0) return;
+        quickBoardDrag = { bar, startX: e.clientX, startScroll: bar.scrollLeft, moved: false, pointerId: e.pointerId };
+      });
+
+      rootEl.addEventListener("pointermove", (e) => {
+        if (!quickBoardDrag || e.pointerId !== quickBoardDrag.pointerId) return;
+        const dx = e.clientX - quickBoardDrag.startX;
+        if (!quickBoardDrag.moved && Math.abs(dx) < 4) return;
+        if (!quickBoardDrag.moved) {
+          quickBoardDrag.moved = true;
+          quickBoardDrag.bar.classList.add("is-dragging");
+          try { quickBoardDrag.bar.setPointerCapture(e.pointerId); } catch { }
+        }
+        quickBoardDrag.bar.scrollLeft = quickBoardDrag.startScroll - dx;
+      });
+
+      const endQuickDrag = (e) => {
+        if (!quickBoardDrag || (e && e.pointerId !== undefined && e.pointerId !== quickBoardDrag.pointerId)) return;
+        if (quickBoardDrag.moved) {
+          suppressQuickClick = true;
+          setTimeout(() => { suppressQuickClick = false; }, 0);
+        }
+        quickBoardDrag.bar.classList.remove("is-dragging");
+        quickBoardDrag = null;
+      };
+      rootEl.addEventListener("pointerup", endQuickDrag);
+      rootEl.addEventListener("pointercancel", endQuickDrag);
+
       rootEl.addEventListener("click", async (e) => {
+        // 弹窗（含自定义板块编辑器）内的交互由弹窗自身处理，跳过全局委托
+        if (e.target.closest(".s1w-modal")) return;
+        // 手机端：操作按钮是浮层（hover 不可用），点气泡开合、点别处收起
+        if (isNarrowScreen() && e.target.closest(".s1w-msg-row")) {
+          const rowEl = e.target.closest(".s1w-msg-row");
+          const inActions = e.target.closest(".s1w-msg-actions");
+          const onBubble = e.target.closest(".s1w-bubble");
+          // 图片要走放大查看、链接要走跳转，都不当作"点气泡"
+          const blocked = e.target.closest("a, button, input, label, img, .s1w-spoiler-mask");
+          if (inActions) {
+            // 点操作条上的按钮，交给后面的逻辑处理
+          } else if (onBubble && !blocked) {
+            const wasOpen = rowEl.classList.contains("is-actions-open");
+            rootEl.querySelectorAll(".s1w-msg-row.is-actions-open").forEach((r) => r.classList.remove("is-actions-open"));
+            if (!wasOpen) rowEl.classList.add("is-actions-open");
+          } else {
+            rootEl.querySelectorAll(".s1w-msg-row.is-actions-open").forEach((r) => r.classList.remove("is-actions-open"));
+          }
+        }
         const pagerBtn = e.target.closest("[data-pager]");
         if (pagerBtn) {
           e.preventDefault();
@@ -9253,12 +10761,15 @@
               author: row.getAttribute("data-author")
             };
             updateComposerStatus();
-            rootEl.querySelector(".s1w-textarea")?.focus();
+            setComposerCollapsed(false); // 引用了就展开输入区，让人看到引用条
+            rootEl.querySelectorAll(".s1w-msg-row.is-actions-open").forEach((r) => r.classList.remove("is-actions-open"));
           } else if (act === "rate" && pid) {
             openRateModal(pid);
           } else if (act === "copy-link" && pid) {
             const link = `https://stage1st.com/2b/forum.php?mod=redirect&goto=findpost&pid=${pid}&ptid=${state.activeTid}`;
             copyTextToClipboard(link).then((ok) => showToast(ok ? "已复制楼层链接" : "复制失败"));
+          } else if (act === "edit" && pid && row) {
+            startEditPost(pid, row);
           }
           return;
         }
@@ -9279,14 +10790,35 @@
           return;
         }
 
+        const quickBtn = e.target.closest("[data-quick-board]");
+        if (quickBtn) {
+          if (suppressQuickClick) return;
+          const fid = quickBtn.getAttribute("data-quick-board");
+          if (fid && !isGroupFid(fid)) {
+            state.drawerOpen = false;
+            state.activeTypeId = "";
+            state.listFilter = "all";
+            if (isLiveHost) {
+              try { history.pushState({ fid }, "", buildBoardUrl(fid, 1)); } catch { }
+            }
+            loadBoardList(fid);
+            renderAllPanels();
+          }
+          return;
+        }
+
         const boardBtn = e.target.closest(".s1w-drawer-board[data-fid]");
         if (boardBtn) {
           const fid = boardBtn.getAttribute("data-fid");
           state.drawerOpen = false;
           state.activeTypeId = "";
           state.listFilter = "all";
-          if (isLiveHost) {
-            try { history.pushState({ fid }, "", buildBoardUrl(fid, 1)); } catch {}
+          if (isLiveHost && !isGroupFid(fid)) {
+            try { history.pushState({ fid }, "", buildBoardUrl(fid, 1)); } catch { }
+          }
+          if (isGroupFid(fid)) {
+            const gid = groupIdFromFid(fid);
+            state.boardGroups = saveBoardGroups({ ...state.boardGroups, activeId: gid });
           }
           loadBoardList(fid);
           renderAllPanels();
@@ -9300,13 +10832,44 @@
           return;
         }
 
+        const entryBtn = e.target.closest(".s1w-conv-item[data-board-entry]");
+        if (entryBtn) {
+          const fid = entryBtn.getAttribute("data-board-entry");
+          if (fid) {
+            state.activeTypeId = "";
+            state.listFilter = "all";
+            if (isLiveHost) {
+              try { history.pushState({ fid }, "", buildBoardUrl(fid, 1)); } catch { }
+            }
+            loadBoardList(fid);
+            renderAllPanels();
+          }
+          return;
+        }
+
         const convBtn = e.target.closest(".s1w-conv-item[data-tid]");
         if (convBtn) {
           const tid = convBtn.getAttribute("data-tid");
           const pid = convBtn.getAttribute("data-pid");
           if (tid) {
             if (pid) {
-              loadThread(tid, 1, { highlightPid: pid });
+              // A notice points at one specific reply, which can sit on any page of a
+              // long thread. Page 1 was hard-coded here, so every notification older
+              // than the first page silently opened the wrong place with no highlight.
+              // Resolve the pid through the forum's findpost redirect, then load the
+              // page that actually contains it.
+              let targetPage = 1;
+              try {
+                const resolved = await api.resolveFindPostUrl(pid, tid);
+                if (resolved) {
+                  const resolvedUrl = new URL(resolved);
+                  const rr = parseStage1stRoute(resolvedUrl.pathname, resolvedUrl.search);
+                  if (rr && rr.page) targetPage = Math.max(1, Number(rr.page) || 1);
+                }
+              } catch {
+                /* fall back to page 1 when the redirect cannot be resolved */
+              }
+              loadThread(tid, targetPage, { highlightPid: pid });
             } else {
               const saved = state.lastReadMap?.[String(tid)];
               loadThread(tid, saved?.page || 1, { restorePid: saved?.pid || "" });
@@ -9392,6 +10955,9 @@
             switchToNativeView();
           } else if (act === "poll-settings") {
             openPollSettingsModal();
+          } else if (act === "board-groups") {
+            closePopovers();
+            openBoardGroupsModal();
           } else if (act === "font-settings") {
             closePopovers();
             openFontSettingsModal();
@@ -9434,6 +11000,8 @@
         } else if (act === "rail-settings") {
           if (railMenu.hasAttribute("hidden")) railMenu.removeAttribute("hidden");
           else railMenu.setAttribute("hidden", "");
+        } else if (act === "edit-board-groups") {
+          openBoardGroupsModal();
         } else if (act === "more-chat-menu") {
           if (chatMenu.hasAttribute("hidden")) chatMenu.removeAttribute("hidden");
           else chatMenu.setAttribute("hidden", "");
@@ -9503,8 +11071,25 @@
           state.viewMode = "im";
           writeStorage(STORAGE_KEYS.viewMode, "im");
           applyThemeAndLock();
+        } else if (act === "mobile-back") {
+          // 手机详情态返回列表：列表 DOM 仍在，收起详情并同步 URL 即可
+          setMobileDetail(false);
+          try {
+            const fid = state.listFid || state.activeFid;
+            if (fid) history.pushState({ fid, page: state.listPage || 1 }, "", buildBoardUrl(fid, state.listPage || 1));
+          } catch { }
+        } else if (act === "composer-toggle") {
+          const composer = rootEl.querySelector(".s1w-composer");
+          const nowCollapsed = Boolean(composer && composer.classList.contains("is-collapsed"));
+          setComposerCollapsed(!nowCollapsed);
         } else if (act === "clear-quote") {
+          const wasEditing = Boolean(state.editTarget);
           state.quoteReply = null;
+          state.editTarget = null;
+          // Leaving edit mode must also drop the original source it loaded into the
+          // composer: otherwise the stale text sits in the box and a stray 发送 click
+          // posts it again as a brand new reply.
+          if (wasEditing) clearComposerInput();
           updateComposerStatus();
         } else if (act === "send-reply") {
           submitReply();
@@ -9571,6 +11156,7 @@
       });
 
       rootEl.addEventListener("keydown", (e) => {
+        if (e.target.closest(".s1w-modal")) return;
         if (e.target.matches(".s1w-textarea") && e.key === "Enter" && !e.shiftKey) {
           e.preventDefault();
           submitReply();
@@ -9601,7 +11187,10 @@
         } else if (e.target.matches(".s1w-rec-floor-input") && e.key === "Enter" && state.activeThread) {
           e.preventDefault();
           jumpToFloorNumber(Number(e.target.value) || 1);
-        } else if (e.target.matches(".s1w-conv-item[data-tid]") && (e.key === "Enter" || e.key === " ")) {
+        } else if (e.target.matches(".s1w-conv-item[data-tid], .s1w-conv-item[data-board-entry]") && (e.key === "Enter" || e.key === " ")) {
+          e.preventDefault();
+          e.target.click();
+        } else if (e.target.matches("[data-quick-board]") && (e.key === "Enter" || e.key === " ")) {
           e.preventDefault();
           e.target.click();
         }
@@ -9763,15 +11352,25 @@
         state.user = { ...state.user, ...boot.user };
       }
 
-      rootEl = document.getElementById(ROOT_ID);
-      if (!rootEl) {
-        rootEl = document.createElement("div");
-        rootEl.id = ROOT_ID;
-        document.body.appendChild(rootEl);
+      // 彻底销毁可能存在的旧实例 DOM：旧版本脚本（无版本守卫）的 rootEl 引用会因此变成
+      // 游离节点，它残留的全局 click/轮询处理器再也碰不到新界面，不会在操作时把弹窗重绘掉。
+      const stale = document.getElementById(ROOT_ID);
+      if (stale && stale.parentNode) {
+        try { stale.parentNode.removeChild(stale); } catch { }
       }
+      rootEl = document.createElement("div");
+      rootEl.id = ROOT_ID;
+      document.body.appendChild(rootEl);
       rootEl.innerHTML = renderShellHtml(state);
       bindEvents();
       renderAllPanels();
+      // 手机端初始就把输入区收起来，正文占满屏幕
+      setComposerCollapsed(true);
+      if (window.matchMedia) {
+        const mq = window.matchMedia("(max-width: 900px)");
+        const onMqChange = () => setComposerCollapsed(true);
+        try { mq.addEventListener("change", onMqChange); } catch { try { mq.addListener(onMqChange); } catch { } }
+      }
 
       // Load initial data sequentially/gently to avoid 503 rate limits
       try {

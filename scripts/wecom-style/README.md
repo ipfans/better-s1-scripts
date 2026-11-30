@@ -1,16 +1,29 @@
 # Stage1st 企业微信主题
 
-用电脑浏览器逛 Stage1st（S1）时，可以把论坛换成类似企业微信桌面版的界面。左侧切换板块，中间选帖子，右侧看帖和回复。发帖、回复和收藏仍使用你的 S1 账号。
+用电脑或手机浏览器逛 Stage1st（S1）时，可以把论坛换成聊天式界面。电脑上左侧切换板块，中间选帖子，右侧看帖和回复。手机窄屏会自动切换为单栏。发帖、回复和收藏仍使用你的 S1 账号。
 
 ## 安装方法
 
-1. 在电脑上的 Chrome、Edge 或 Firefox 里安装 **Tampermonkey（篡改猴，也常叫油猴）**。已经装过的可以直接进行下一步。[Tampermonkey 官网](https://www.tampermonkey.net/index.php?locale=zh_CN)
-2. 打开安装链接，在 Tampermonkey 的页面点 **安装** 或 **更新**。[安装企业微信主题](https://ghproxy.net/https://raw.githubusercontent.com/ipfans/better-s1-scripts/main/scripts/wecom-style/wecom-style.user.js)
-3. 打开或刷新 S1。看到左侧的「消息」「板块」「收藏」和聊天式帖子界面，就装好了。[打开 S1 论坛](https://stage1st.com/2b/forum.php)
+### 先安装 Tampermonkey（篡改猴，也常叫油猴）
+
+- **电脑**用 Chrome、Edge 或 Firefox 打开官网，选择自己的浏览器安装扩展。[Tampermonkey 官网](https://www.tampermonkey.net/index.php?locale=zh_CN)
+- **Android** 用 Firefox 打开扩展页，点 **添加到 Firefox**。[Firefox 扩展页](https://addons.mozilla.org/zh-CN/android/addon/tampermonkey/)
+- **iPhone 或 iPad** 从 App Store 安装 Tampermonkey（付费），然后在设备的 **设置 → App → Safari 浏览器 → 扩展** 里启用它。如果 Safari 询问能否在 S1 运行扩展，选择允许。[App Store](https://apps.apple.com/app/tampermonkey/id6738342400) · [Apple 扩展设置说明](https://support.apple.com/zh-cn/guide/iphone/-iphab0432bf6/ios)
+
+### 安装主题
+
+1. 在装有 Tampermonkey 的同一个浏览器里打开安装链接，点 **安装** 或 **更新**。手机和电脑使用同一个脚本。[安装企业微信主题](https://ghproxy.net/https://raw.githubusercontent.com/ipfans/better-s1-scripts/main/scripts/wecom-style/wecom-style.user.js)
+2. 打开或刷新 S1。看到左侧的「消息」「板块」「收藏」，就装好了。[打开 S1 论坛](https://stage1st.com/2b/forum.php)
 
 镜像打不开时，可以直接从 GitHub 安装。[GitHub 下载地址](https://raw.githubusercontent.com/ipfans/better-s1-scripts/main/scripts/wecom-style/wecom-style.user.js)
 
 以前从 Greasy Fork 安装过的话，请用上面的链接重新安装一次。之后 Tampermonkey 会通过 `ghproxy.net` 检查和下载更新。[原脚本发布页](https://greasyfork.org/zh-CN/scripts/607161-stage1st-%E4%BC%81%E4%B8%9A%E5%BE%AE%E4%BF%A1%E4%B8%BB%E9%A2%98)
+
+## 手机版怎么用
+
+- **点帖子进入正文。** 正文会占满屏幕，点左上角 **返回列表** 可继续选帖。
+- **边读边翻页。** 回复框默认收起，底部保留翻页按钮。要回复时，点 **输入回复…** 展开，读帖时可以再点 **收起**。
+- **点正文气泡查看操作。** 可以打开引用、复制链接等楼层操作。点图片仍可放大。
 
 ## 优化列表
 
